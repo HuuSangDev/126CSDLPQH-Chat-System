@@ -1,0 +1,17 @@
+spring:
+  mongodb:
+    uri: mongodb://${MONGO_USERNAME:chatsystem_dev_user}:${MONGO_PASSWORD:dev_password}@${MONGO_HOST:dev-mongo.internal}:${MONGO_PORT:27017}/${MONGO_DATABASE:chatsystem_dev}?authSource=${MONGO_AUTH_SOURCE:admin}
+    database: ${MONGO_DATABASE:chatsystem_dev}
+
+  data:
+    mongodb:
+      uri: mongodb://${MONGO_USERNAME:chatsystem_dev_user}:${MONGO_PASSWORD:dev_password}@${MONGO_HOST:dev-mongo.internal}:${MONGO_PORT:27017}/${MONGO_DATABASE:chatsystem_dev}?authSource=${MONGO_AUTH_SOURCE:admin}
+      database: ${MONGO_DATABASE:chatsystem_dev}
+      auto-index-creation: false
+
+logging:
+  level:
+    root: INFO
+    com.mongo.chatsystem: DEBUG
+    org.springframework.data.mongodb.core.MongoTemplate: INFO
+    io.mongock: INFO

@@ -1,3 +1,40 @@
 spring:
   application:
     name: chatsystem
+  profiles:
+    default: local
+    active: ${SPRING_PROFILES_ACTIVE:local}
+  jackson:
+    date-format: yyyy-MM-dd'T'HH:mm:ss.SSS'Z'
+    time-zone: UTC
+    default-property-inclusion: non_null
+
+  # Cấu hình kết nối MongoDB trong Spring Boot 4 (spring.mongodb)
+  mongodb:
+    uri: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@${MONGO_HOST}:${MONGO_PORT}/${MONGO_DATABASE}?authSource=${MONGO_AUTH_SOURCE}
+    database: ${MONGO_DATABASE}
+
+  # Cấu hình Spring Data Mongo & tương thích ngược Spring Boot 3 (spring.data.mongodb)
+  data:
+    mongodb:
+      uri: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@${MONGO_HOST}:${MONGO_PORT}/${MONGO_DATABASE}?authSource=${MONGO_AUTH_SOURCE}
+      database: ${MONGO_DATABASE}
+      auto-index-creation: false
+
+server:
+  port: ${SERVER_PORT:8080}
+  servlet:
+    context-path: /
+
+# Cấu hình Mongock Migration
+mongock:
+  migration-scan-package:
+    - com.mongo.chatsystem.migration
+  enabled: ${MONGOCK_ENABLED:true}
+  transaction-enabled: ${MONGOCK_TRANSACTION_ENABLED:false}
+
+# Cấu hình JWT
+jwt:
+  signer-key: ${JWT_SIGNER_KEY}
+  valid-duration: ${JWT_VALID_DURATION:3600} # 1 giờ (seconds)
+  refreshable-duration: ${JWT_REFRESHABLE_DURATION:604800} # 7 ngày (seconds)

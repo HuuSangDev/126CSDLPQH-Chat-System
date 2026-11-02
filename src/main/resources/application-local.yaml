@@ -1,0 +1,17 @@
+spring:
+  mongodb:
+    uri: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@${MONGO_HOST}:${MONGO_PORT}/${MONGO_DATABASE}?authSource=${MONGO_AUTH_SOURCE}
+    database: ${MONGO_DATABASE}
+
+  data:
+    mongodb:
+      uri: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@${MONGO_HOST}:${MONGO_PORT}/${MONGO_DATABASE}?authSource=${MONGO_AUTH_SOURCE}
+      database: ${MONGO_DATABASE}
+      auto-index-creation: false
+
+logging:
+  level:
+    root: INFO
+    com.mongo.chatsystem: DEBUG
+    org.springframework.data.mongodb.core.MongoTemplate: DEBUG
+    io.mongock: DEBUG
