@@ -47,6 +47,8 @@ public class V002__InitConversationsAndMessagesCollectionsChangeUnit {
         convIndexOps.createIndex(new Index().on("type", Sort.Direction.ASC));
         convIndexOps.createIndex(new Index().on("createdBy", Sort.Direction.ASC));
         convIndexOps.createIndex(new Index().on("updatedAt", Sort.Direction.DESC));
+        // Unique Sparse Index cho directKey để bảo vệ tính Idempotency và Race Condition cho DIRECT chat
+        convIndexOps.createIndex(new Index().on("directKey", Sort.Direction.ASC).unique().sparse());
 
         // 3. Thiết lập Indexes cho Collection 'messages'
         IndexOperations msgIndexOps = mongoTemplate.indexOps(MESSAGES_COLLECTION);
@@ -70,6 +72,7 @@ public class V002__InitConversationsAndMessagesCollectionsChangeUnit {
         Document directConv = new Document()
                 .append("_id", directConvId)
                 .append("type", "DIRECT")
+                .append("directKey", "user_id_1_user_id_2")
                 .append("name", null)
                 .append("avatar", null)
                 .append("createdBy", "user_id_1")

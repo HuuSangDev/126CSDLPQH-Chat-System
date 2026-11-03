@@ -1,0 +1,685 @@
+package com.mongo.chatsystem.service.impl;
+
+import com.mongo.chatsystem.dto.request.conversation.ConversationCursor;
+import com.mongo.chatsystem.dto.request.conversation.CreateConversationRequest;
+import com.mongo.chatsystem.dto.request.conversation.UpdateGroupConversationRequest;
+import com.mongo.chatsystem.dto.response.conversation.ConversationDetailResponse;
+import com.mongo.chatsystem.dto.response.conversation.ConversationListResponse;
+import com.mongo.chatsystem.dto.response.conversation.ConversationResponse;
+import com.mongo.chatsystem.dto.response.conversation.ConversationSettingsResponse;
+import com.mongo.chatsystem.dto.response.conversation.ConversationSummaryResponse;
+import com.mongo.chatsystem.dto.response.conversation.DeleteConversationResponse;
+import com.mongo.chatsystem.dto.response.conversation.LastMessageResponse;
+import com.mongo.chatsystem.dto.response.conversation.OtherUserResponse;
+import com.mongo.chatsystem.dto.response.conversation.ParticipantResponse;
+import com.mongo.chatsystem.entity.Conversation;
+import com.mongo.chatsystem.entity.ConversationType;
+import com.mongo.chatsystem.entity.LastMessage;
+import com.mongo.chatsystem.entity.Message;
+import com.mongo.chatsystem.entity.MessageType;
+import com.mongo.chatsystem.entity.Participant;
+import com.mongo.chatsystem.entity.ParticipantRole;
+import com.mongo.chatsystem.entity.User;
+import com.mongo.chatsystem.entity.UserConversationState;
+import com.mongo.chatsystem.exception.AppException;
+import com.mongo.chatsystem.exception.ErrorCode;
+import com.mongo.chatsystem.repository.ConversationRepository;
+import com.mongo.chatsystem.repository.MessageRepository;
+import com.mongo.chatsystem.repository.UserConversationStateRepository;
+import com.mongo.chatsystem.repository.UserRepository;
+import com.mongo.chatsystem.service.ConversationService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ConversationServiceImpl implements ConversationService {
+
+    private final ConversationRepository conversationRepository;
+    private final UserRepository userRepository;
+    private final UserConversationStateRepository userConversationStateRepository;
+    private final MessageRepository messageRepository;
+
+    @Override
+    public ConversationResponse createConversation(String currentUserId, CreateConversationRequest request) {
+        Set<String> targetMemberIds = request.getTargetMemberIds();
+
+        if (targetMemberIds.isEmpty()) {
+            throw new AppException(ErrorCode.CONVERSATION_MEMBERS_REQUIRED);
+        }
+
+        // 3. Kiểm tra A có đang tự tạo conversation với chính mình không
+        if (targetMemberIds.contains(currentUserId)) {
+            throw new AppException(ErrorCode.CANNOT_CHAT_WITH_YOURSELF);
+        }
+
+        // Xác thực người dùng hiện tại A tồn tại và active
+        User userA = userRepository.findById(currentUserId)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_EXISTED));
+        if (!userA.isActive()) {
+            throw new AppException(ErrorCode.USER_INACTIVE);
+        }
+
+        // Phân nhánh loại cuộc trò chuyện:
+        // 1. Ưu tiên theo type nếu client truyền rõ ràng (ví dụ: type = GROUP)
+        // 2. Nếu không truyền type: 1 member -> DIRECT, > 1 member -> GROUP
+        if (request.getType() == ConversationType.GROUP || (request.getType() == null && targetMemberIds.size() > 1)) {
+            return createGroupConversation(currentUserId, targetMemberIds, request);
+        } else {
+            if (targetMemberIds.size() > 1) {
+                throw new AppException(ErrorCode.INVALID_REQUEST);
+            }
+            String targetUserId = targetMemberIds.iterator().next();
+            return createOrGetDirectConversation(currentUserId, targetUserId);
+        }
+    }
+
+    /**
+     * Tạo hoặc lấy lại cuộc trò chuyện 1-1 (DIRECT) đảm bảo tính Idempotency và an toàn Race Condition.
+     */
+    private ConversationResponse createOrGetDirectConversation(String currentUserId, String targetUserId) {
+        // 2. Kiểm tra B có tồn tại và đang active không
+        User userB = userRepository.findById(targetUserId)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_EXISTED));
+        if (!userB.isActive()) {
+            throw new AppException(ErrorCode.USER_INACTIVE);
+        }
+
+        // Chuẩn hóa cặp User ID (A, B) sắp xếp theo thứ tự từ điển để [A, B] == [B, A]
+        String directKey = Stream.of(currentUserId, targetUserId)
+                .sorted()
+                .collect(Collectors.joining("_"));
+
+        // 4 & 5. Tìm conversation DIRECT đã tồn tại giữa A và B
+        Optional<Conversation> existingConversation = conversationRepository.findByDirectKey(directKey);
+        if (existingConversation.isPresent()) {
+            log.info("Cuộc trò chuyện DIRECT giữa [{}] và [{}] đã tồn tại, trả về conversation hiện có: {}",
+                    currentUserId, targetUserId, existingConversation.get().getId());
+            return toConversationResponse(existingConversation.get());
+        }
+
+        Instant now = Instant.now();
+
+        // 6. Tạo conversation mới với A và B (cả 2 đều có role MEMBER)
+        Participant participantA = Participant.builder()
+                .userId(currentUserId)
+                .role(ParticipantRole.MEMBER)
+                .joinedAt(now)
+                .build();
+
+        Participant participantB = Participant.builder()
+                .userId(targetUserId)
+                .role(ParticipantRole.MEMBER)
+                .joinedAt(now)
+                .build();
+
+        Conversation newDirectConv = Conversation.builder()
+                .type(ConversationType.DIRECT)
+                .directKey(directKey)
+                .name(null)
+                .avatar(null)
+                .createdBy(currentUserId)
+                .participants(List.of(participantA, participantB))
+                .lastSeq(0L)
+                .lastMessageAt(now)
+                .createdAt(now)
+                .updatedAt(now)
+                .build();
+
+        try {
+            Conversation saved = conversationRepository.save(newDirectConv);
+            log.info("Đã tạo mới cuộc trò chuyện DIRECT thành công: {}", saved.getId());
+
+            // Khởi tạo state riêng cho cả 2 người dùng
+            initStatesForParticipants(saved, List.of(participantA, participantB), now);
+
+            return toConversationResponse(saved);
+        } catch (DuplicateKeyException e) {
+            // Xử lý Race Condition: Nếu có 2 request đồng thời tạo DIRECT cùng lúc
+            log.warn("Phát hiện Race Condition khi tạo DIRECT conversation với directKey [{}]. Truy vấn lại...", directKey);
+            return conversationRepository.findByDirectKey(directKey)
+                    .map(this::toConversationResponse)
+                    .orElseThrow(() -> e);
+        }
+    }
+
+    /**
+     * Tạo nhóm chat (GROUP): A là OWNER, các thành viên còn lại là MEMBER.
+     */
+    private ConversationResponse createGroupConversation(String currentUserId, Set<String> targetMemberIds, CreateConversationRequest request) {
+        String groupName = request.getName();
+        if (groupName == null || groupName.trim().isEmpty()) {
+            throw new AppException(ErrorCode.GROUP_NAME_REQUIRED);
+        }
+
+        // Kiểm tra tất cả các thành viên B, C, D có tồn tại và đang active không
+        List<User> targetUsers = userRepository.findAllById(targetMemberIds);
+        if (targetUsers.size() != targetMemberIds.size()) {
+            throw new AppException(ErrorCode.USER_NOT_EXISTED);
+        }
+
+        for (User member : targetUsers) {
+            if (!member.isActive()) {
+                throw new AppException(ErrorCode.USER_INACTIVE);
+            }
+        }
+
+        Instant now = Instant.now();
+        List<Participant> participants = new ArrayList<>();
+
+        // A là OWNER
+        Participant owner = Participant.builder()
+                .userId(currentUserId)
+                .role(ParticipantRole.OWNER)
+                .joinedAt(now)
+                .build();
+        participants.add(owner);
+
+        // B, C, D là MEMBER
+        for (String memberId : targetMemberIds) {
+            participants.add(Participant.builder()
+                    .userId(memberId)
+                    .role(ParticipantRole.MEMBER)
+                    .joinedAt(now)
+                    .build());
+        }
+
+        Conversation groupConv = Conversation.builder()
+                .type(ConversationType.GROUP)
+                .directKey(null) // Group không có directKey
+                .name(groupName.trim())
+                .avatar(request.getAvatar())
+                .createdBy(currentUserId)
+                .participants(participants)
+                .lastSeq(0L)
+                .lastMessageAt(now)
+                .createdAt(now)
+                .updatedAt(now)
+                .build();
+
+        Conversation saved = conversationRepository.save(groupConv);
+        log.info("Đã tạo nhóm chat GROUP [{}] thành công với id: {}", saved.getName(), saved.getId());
+
+        // Khởi tạo state riêng cho tất cả thành viên trong nhóm
+        initStatesForParticipants(saved, participants, now);
+
+        return toConversationResponse(saved);
+    }
+
+    /**
+     * Đồng bộ tạo bản ghi trạng thái riêng (UserConversationState) cho các thành viên.
+     */
+    private void initStatesForParticipants(Conversation conversation, List<Participant> participants, Instant now) {
+        List<UserConversationState> states = new ArrayList<>();
+        for (Participant p : participants) {
+            states.add(UserConversationState.builder()
+                    .userId(p.getUserId())
+                    .conversationId(conversation.getId())
+                    .pinned(false)
+                    .muted(false)
+                    .archived(false)
+                    .hidden(false)
+                    .lastReadSeq(0L)
+                    .myRole(p.getRole())
+                    .lastMessageAt(now)
+                    .updatedAt(now)
+                    .build());
+        }
+        try {
+            userConversationStateRepository.saveAll(states);
+        } catch (Exception ex) {
+            log.warn("Không thể lưu states ban đầu cho conversation {}: {}", conversation.getId(), ex.getMessage());
+        }
+    }
+
+    @Override
+    public ConversationResponse getConversationById(String currentUserId, String conversationId) {
+        Conversation conversation = conversationRepository.findById(conversationId)
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+
+        boolean isParticipant = conversation.getParticipants().stream()
+                .anyMatch(p -> p.getUserId().equals(currentUserId));
+        if (!isParticipant) {
+            throw new AppException(ErrorCode.UNAUTHORIZED);
+        }
+
+        return toConversationResponse(conversation);
+    }
+
+    @Override
+    public List<ConversationResponse> getMyConversations(String currentUserId) {
+        PageRequest pageRequest = PageRequest.of(0, 50, Sort.by(Sort.Direction.DESC, "updatedAt"));
+        List<Conversation> conversations = conversationRepository.findByParticipantUserId(currentUserId, pageRequest);
+        return conversations.stream()
+                .map(this::toConversationResponse)
+                .toList();
+    }
+
+    @Override
+    public ConversationListResponse getConversations(String currentUserId, String cursorStr, int limit, Boolean archived) {
+        int safeLimit = (limit <= 0 || limit > 50) ? 20 : limit;
+        boolean filterArchived = archived != null && archived;
+
+        ConversationCursor cursor = ConversationCursor.fromBase64(cursorStr);
+
+        // Lấy dư 1 phần tử (limit + 1) để xác định hasNext
+        List<UserConversationState> rawStates = userConversationStateRepository.findStatesWithCursor(
+                currentUserId, filterArchived, cursor, safeLimit + 1
+        );
+
+        boolean hasNext = rawStates.size() > safeLimit;
+        List<UserConversationState> states = hasNext ? rawStates.subList(0, safeLimit) : rawStates;
+
+        String nextCursor = null;
+        if (hasNext && !states.isEmpty()) {
+            UserConversationState lastState = states.get(states.size() - 1);
+            nextCursor = ConversationCursor.builder()
+                    .pinned(lastState.isPinned())
+                    .lastMessageAt(lastState.getLastMessageAt())
+                    .id(lastState.getId())
+                    .build()
+                    .toBase64();
+        }
+
+        if (states.isEmpty()) {
+            return ConversationListResponse.builder()
+                    .items(Collections.emptyList())
+                    .nextCursor(null)
+                    .hasNext(false)
+                    .build();
+        }
+
+        // 1. Gom tất cả conversationIds và query batch ($in) 1 lần duy nhất
+        List<String> convIds = states.stream().map(UserConversationState::getConversationId).toList();
+        Map<String, Conversation> convMap = conversationRepository.findAllById(convIds).stream()
+                .collect(Collectors.toMap(Conversation::getId, Function.identity()));
+
+        // 2. Gom tất cả otherUserIds của các cuộc trò chuyện DIRECT để query batch users ($in)
+        Set<String> otherUserIds = new HashSet<>();
+        for (UserConversationState state : states) {
+            Conversation conv = convMap.get(state.getConversationId());
+            if (conv != null && conv.getType() == ConversationType.DIRECT) {
+                conv.getParticipants().stream()
+                        .map(Participant::getUserId)
+                        .filter(uId -> !uId.equals(currentUserId))
+                        .forEach(otherUserIds::add);
+            }
+        }
+
+        Map<String, User> otherUsersMap = userRepository.findAllById(otherUserIds).stream()
+                .collect(Collectors.toMap(User::getId, Function.identity()));
+
+        // 3. Ghép nối kết quả (Enrich data)
+        List<ConversationSummaryResponse> items = new ArrayList<>();
+        for (UserConversationState state : states) {
+            Conversation conv = convMap.get(state.getConversationId());
+            if (conv == null) continue;
+
+            String name = null;
+            String avatar = null;
+
+            if (conv.getType() == ConversationType.DIRECT) {
+                String otherUserId = conv.getParticipants().stream()
+                        .map(Participant::getUserId)
+                        .filter(uId -> !uId.equals(currentUserId))
+                        .findFirst()
+                        .orElse(null);
+
+                User otherUser = otherUserId != null ? otherUsersMap.get(otherUserId) : null;
+                if (otherUser != null) {
+                    name = otherUser.getDisplayName() != null ? otherUser.getDisplayName() : otherUser.getUsername();
+                    avatar = otherUser.getAvatar();
+                }
+            } else {
+                name = conv.getName();
+                avatar = conv.getAvatar();
+            }
+
+            LastMessageResponse lastMessageResponse = null;
+            if (conv.getLastMessage() != null) {
+                lastMessageResponse = LastMessageResponse.builder()
+                        .id(conv.getLastMessage().getMessageId())
+                        .senderId(conv.getLastMessage().getSenderId())
+                        .content(conv.getLastMessage().getContentPreview())
+                        .type(conv.getLastMessage().getType())
+                        .createdAt(conv.getLastMessage().getCreatedAt())
+                        .build();
+            }
+
+            long unreadCount = Math.max(0, conv.getLastSeq() - state.getLastReadSeq());
+
+            items.add(ConversationSummaryResponse.builder()
+                    .id(conv.getId())
+                    .type(conv.getType())
+                    .name(name)
+                    .avatar(avatar)
+                    .lastMessage(lastMessageResponse)
+                    .unreadCount(unreadCount)
+                    .muted(state.isMuted())
+                    .pinned(state.isPinned())
+                    .archived(state.isArchived())
+                    .myRole(state.getMyRole())
+                    .lastMessageAt(state.getLastMessageAt() != null ? state.getLastMessageAt() : conv.getLastMessageAt())
+                    .build());
+        }
+
+        return ConversationListResponse.builder()
+                .items(items)
+                .nextCursor(nextCursor)
+                .hasNext(hasNext)
+                .build();
+    }
+
+    @Override
+    public ConversationDetailResponse getConversationDetail(String currentUserId, String conversationId) {
+        Conversation conv = conversationRepository.findById(conversationId)
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+
+        Participant currentParticipant = conv.getParticipants().stream()
+                .filter(p -> p.getUserId().equals(currentUserId))
+                .findFirst()
+                .orElseThrow(() -> new AppException(ErrorCode.UNAUTHORIZED));
+
+        UserConversationState state = userConversationStateRepository
+                .findByUserIdAndConversationId(currentUserId, conversationId)
+                .orElseGet(() -> createDefaultState(currentUserId, conv, currentParticipant.getRole()));
+
+        ConversationSettingsResponse settings = ConversationSettingsResponse.builder()
+                .muted(state.isMuted())
+                .pinned(state.isPinned())
+                .archived(state.isArchived())
+                .build();
+
+        if (conv.getType() == ConversationType.DIRECT) {
+            String otherUserId = conv.getParticipants().stream()
+                    .map(Participant::getUserId)
+                    .filter(uId -> !uId.equals(currentUserId))
+                    .findFirst()
+                    .orElse(null);
+
+            OtherUserResponse otherUserDto = null;
+            if (otherUserId != null) {
+                User otherUser = userRepository.findById(otherUserId).orElse(null);
+                if (otherUser != null) {
+                    otherUserDto = OtherUserResponse.builder()
+                            .id(otherUser.getId())
+                            .displayName(otherUser.getDisplayName() != null ? otherUser.getDisplayName() : otherUser.getUsername())
+                            .avatar(otherUser.getAvatar())
+                            .online(otherUser.isActive())
+                            .build();
+                }
+            }
+
+            return ConversationDetailResponse.builder()
+                    .id(conv.getId())
+                    .type(ConversationType.DIRECT)
+                    .otherUser(otherUserDto)
+                    .memberCount(conv.getParticipants().size())
+                    .myRole(currentParticipant.getRole())
+                    .settings(settings)
+                    .lastReadSeq(state.getLastReadSeq())
+                    .lastSeq(conv.getLastSeq())
+                    .createdAt(conv.getCreatedAt())
+                    .build();
+        } else {
+            return ConversationDetailResponse.builder()
+                    .id(conv.getId())
+                    .type(ConversationType.GROUP)
+                    .name(conv.getName())
+                    .avatar(conv.getAvatar())
+                    .description(conv.getDescription())
+                    .memberCount(conv.getParticipants().size())
+                    .myRole(currentParticipant.getRole())
+                    .settings(settings)
+                    .lastReadSeq(state.getLastReadSeq())
+                    .lastSeq(conv.getLastSeq())
+                    .createdAt(conv.getCreatedAt())
+                    .build();
+        }
+    }
+
+    @Override
+    public ConversationDetailResponse updateGroupConversation(String currentUserId, String conversationId, UpdateGroupConversationRequest request) {
+        if (request == null || !request.hasUpdates()) {
+            throw new AppException(ErrorCode.EMPTY_UPDATE_REQUEST);
+        }
+
+        Conversation conv = conversationRepository.findById(conversationId)
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+
+        if (conv.getType() != ConversationType.GROUP) {
+            throw new AppException(ErrorCode.DIRECT_CANNOT_BE_MODIFIED);
+        }
+
+        Participant currentParticipant = conv.getParticipants().stream()
+                .filter(p -> p.getUserId().equals(currentUserId))
+                .findFirst()
+                .orElseThrow(() -> new AppException(ErrorCode.UNAUTHORIZED));
+
+        if (currentParticipant.getRole() != ParticipantRole.OWNER && currentParticipant.getRole() != ParticipantRole.ADMIN) {
+            throw new AppException(ErrorCode.FORBIDDEN_OPERATION);
+        }
+
+        StringBuilder changeDescription = new StringBuilder();
+
+        if (request.getName() != null && !request.getName().trim().isEmpty()) {
+            String trimmedName = request.getName().trim();
+            if (trimmedName.length() > 100) {
+                throw new AppException(ErrorCode.GROUP_NAME_INVALID);
+            }
+            if (!trimmedName.equals(conv.getName())) {
+                changeDescription.append(String.format("Group name changed to '%s'. ", trimmedName));
+                conv.setName(trimmedName);
+            }
+        }
+
+        if (request.getAvatar() != null && !request.getAvatar().trim().isEmpty()) {
+            conv.setAvatar(request.getAvatar().trim());
+            changeDescription.append("Group avatar updated. ");
+        }
+
+        if (request.getDescription() != null) {
+            conv.setDescription(request.getDescription().trim());
+            changeDescription.append("Group description updated. ");
+        }
+
+        Instant now = Instant.now();
+        conv.setUpdatedAt(now);
+        conv.setLastMessageAt(now);
+
+        // Tạo SYSTEM Message thông báo sự thay đổi
+        if (!changeDescription.isEmpty()) {
+            long newSeq = conv.getLastSeq() + 1;
+            conv.setLastSeq(newSeq);
+
+            Message systemMessage = Message.builder()
+                    .conversationId(conv.getId())
+                    .senderId(currentUserId)
+                    .type(MessageType.SYSTEM)
+                    .content(changeDescription.toString().trim())
+                    .createdAt(now)
+                    .build();
+            Message savedMsg = messageRepository.save(systemMessage);
+
+            conv.setLastMessage(LastMessage.builder()
+                    .messageId(savedMsg.getId())
+                    .senderId(currentUserId)
+                    .contentPreview(systemMessage.getContent())
+                    .type(MessageType.SYSTEM)
+                    .createdAt(now)
+                    .build());
+        }
+
+        conv = conversationRepository.save(conv);
+
+        // Đồng bộ cập nhật lastMessageAt trên toàn bộ user_conversation_states của nhóm
+        List<UserConversationState> states = userConversationStateRepository.findByConversationId(conversationId);
+        for (UserConversationState st : states) {
+            st.setLastMessageAt(now);
+            st.setUpdatedAt(now);
+        }
+        userConversationStateRepository.saveAll(states);
+
+        return getConversationDetail(currentUserId, conversationId);
+    }
+
+    @Override
+    public DeleteConversationResponse deleteOrHideConversation(String currentUserId, String conversationId) {
+        Conversation conv = conversationRepository.findById(conversationId)
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+
+        Participant currentParticipant = conv.getParticipants().stream()
+                .filter(p -> p.getUserId().equals(currentUserId))
+                .findFirst()
+                .orElseThrow(() -> new AppException(ErrorCode.UNAUTHORIZED));
+
+        UserConversationState state = userConversationStateRepository
+                .findByUserIdAndConversationId(currentUserId, conversationId)
+                .orElseGet(() -> createDefaultState(currentUserId, conv, currentParticipant.getRole()));
+
+        Instant now = Instant.now();
+
+        // 1. DIRECT: Chỉ ẩn phía tôi (hidden=true, ghi hiddenAtSeq); tự hiện lại khi có tin mới
+        if (conv.getType() == ConversationType.DIRECT) {
+            state.setHidden(true);
+            state.setHiddenAtSeq(conv.getLastSeq());
+            state.setHiddenAt(now);
+            state.setUpdatedAt(now);
+            userConversationStateRepository.save(state);
+
+            log.info("Cuộc trò chuyện DIRECT [{}] đã được ẩn thành công đối với user [{}] tại seq [{}]",
+                    conversationId, currentUserId, conv.getLastSeq());
+
+            return DeleteConversationResponse.builder()
+                    .conversationId(conversationId)
+                    .type(ConversationType.DIRECT)
+                    .action("HIDDEN")
+                    .hidden(true)
+                    .deleted(false)
+                    .build();
+        }
+
+        // 2. GROUP:
+        // OWNER = Giải tán nhóm (soft delete, deletedAt)
+        // ADMIN / MEMBER = Chỉ ẩn phía mình
+        if (currentParticipant.getRole() == ParticipantRole.OWNER) {
+            // Giải tán nhóm (Soft delete)
+            conv.setDeleted(true);
+            conv.setDeletedAt(now);
+            conv.setDeletedBy(currentUserId);
+            conv.setUpdatedAt(now);
+            conversationRepository.save(conv);
+
+            // Ẩn trạng thái phòng đối với tất cả thành viên trong nhóm
+            List<UserConversationState> allStates = userConversationStateRepository.findByConversationId(conversationId);
+            for (UserConversationState st : allStates) {
+                st.setHidden(true);
+                st.setHiddenAtSeq(conv.getLastSeq());
+                st.setHiddenAt(now);
+                st.setUpdatedAt(now);
+            }
+            userConversationStateRepository.saveAll(allStates);
+
+            // Phát event conversation.deleted tới các thành viên và ngắt room WebSocket
+            log.info("Phát sự kiện conversation.deleted: Nhóm [{}] đã bị giải tán bởi OWNER [{}]. Yêu cầu ngắt room WebSocket.",
+                    conversationId, currentUserId);
+
+            return DeleteConversationResponse.builder()
+                    .conversationId(conversationId)
+                    .type(ConversationType.GROUP)
+                    .action("DISBANDED")
+                    .hidden(true)
+                    .deleted(true)
+                    .build();
+        } else {
+            // ADMIN / MEMBER: Chỉ ẩn phía mình
+            state.setHidden(true);
+            state.setHiddenAtSeq(conv.getLastSeq());
+            state.setHiddenAt(now);
+            state.setUpdatedAt(now);
+            userConversationStateRepository.save(state);
+
+            log.info("Thành viên [{}] (role: {}) đã ẩn nhóm chat [{}] phía mình tại seq [{}]",
+                    currentUserId, currentParticipant.getRole(), conversationId, conv.getLastSeq());
+
+            return DeleteConversationResponse.builder()
+                    .conversationId(conversationId)
+                    .type(ConversationType.GROUP)
+                    .action("HIDDEN")
+                    .hidden(true)
+                    .deleted(conv.isDeleted())
+                    .build();
+        }
+    }
+
+    private UserConversationState createDefaultState(String userId, Conversation conv, ParticipantRole role) {
+        UserConversationState newState = UserConversationState.builder()
+                .userId(userId)
+                .conversationId(conv.getId())
+                .pinned(false)
+                .muted(false)
+                .archived(false)
+                .hidden(false)
+                .lastReadSeq(0L)
+                .myRole(role)
+                .lastMessageAt(conv.getLastMessageAt() != null ? conv.getLastMessageAt() : conv.getUpdatedAt())
+                .updatedAt(Instant.now())
+                .build();
+        return userConversationStateRepository.save(newState);
+    }
+
+    /**
+     * Map Entity sang Response DTO kèm thông tin chi tiết của các participants.
+     */
+    private ConversationResponse toConversationResponse(Conversation conversation) {
+        Set<String> userIds = conversation.getParticipants().stream()
+                .map(Participant::getUserId)
+                .collect(Collectors.toSet());
+
+        Map<String, User> userMap = userRepository.findAllById(userIds).stream()
+                .collect(Collectors.toMap(User::getId, Function.identity()));
+
+        List<ParticipantResponse> participantResponses = conversation.getParticipants().stream()
+                .map(p -> {
+                    User u = userMap.get(p.getUserId());
+                    return ParticipantResponse.builder()
+                            .userId(p.getUserId())
+                            .username(u != null ? u.getUsername() : null)
+                            .displayName(u != null ? u.getDisplayName() : null)
+                            .avatar(u != null ? u.getAvatar() : null)
+                            .role(p.getRole())
+                            .joinedAt(p.getJoinedAt())
+                            .build();
+                })
+                .toList();
+
+        return ConversationResponse.builder()
+                .id(conversation.getId())
+                .type(conversation.getType())
+                .name(conversation.getName())
+                .avatar(conversation.getAvatar())
+                .createdBy(conversation.getCreatedBy())
+                .participants(participantResponses)
+                .lastMessage(conversation.getLastMessage())
+                .createdAt(conversation.getCreatedAt())
+                .updatedAt(conversation.getUpdatedAt())
+                .build();
+    }
+}

@@ -13,6 +13,8 @@ import java.util.Optional;
 @Repository
 public interface ConversationRepository extends MongoRepository<Conversation, String> {
 
+    Optional<Conversation> findByDirectKey(String directKey);
+
     @Query("{ 'participants.userId': ?0 }")
     List<Conversation> findByParticipantUserId(String userId, Pageable pageable);
 
@@ -21,4 +23,3 @@ public interface ConversationRepository extends MongoRepository<Conversation, St
 
     List<Conversation> findByType(ConversationType type);
 }
-
