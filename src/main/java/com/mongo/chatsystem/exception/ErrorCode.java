@@ -15,7 +15,16 @@ public enum ErrorCode {
     PASSWORD_INCORRECT(1006, "Incorrect password", HttpStatus.BAD_REQUEST),
     INVALID_TOKEN(1007, "Token is invalid or has expired", HttpStatus.UNAUTHORIZED),
     USER_INACTIVE(1008, "User account is inactive or blocked", HttpStatus.FORBIDDEN),
-    INVALID_REQUEST(1009, "Invalid request payload", HttpStatus.BAD_REQUEST);
+    INVALID_REQUEST(1009, "Invalid request payload", HttpStatus.BAD_REQUEST),
+    CANNOT_CHAT_WITH_YOURSELF(1010, "Cannot create conversation with yourself", HttpStatus.BAD_REQUEST),
+    CONVERSATION_NOT_FOUND(1011, "Conversation not found", HttpStatus.NOT_FOUND),
+    GROUP_NAME_REQUIRED(1012, "Group conversation requires a name", HttpStatus.BAD_REQUEST),
+    CONVERSATION_MEMBERS_REQUIRED(1013, "At least one member is required to create a conversation", HttpStatus.BAD_REQUEST),
+    DIRECT_CANNOT_BE_MODIFIED(1014, "Direct conversations cannot be modified", HttpStatus.BAD_REQUEST),
+    FORBIDDEN_OPERATION(1015, "Only OWNER or ADMIN can perform this action", HttpStatus.FORBIDDEN),
+    EMPTY_UPDATE_REQUEST(1016, "At least one field must be provided for update", HttpStatus.BAD_REQUEST),
+    GROUP_NAME_INVALID(1017, "Group name must be between 1 and 100 characters", HttpStatus.BAD_REQUEST),
+    INVALID_CURSOR(1018, "Invalid pagination cursor", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

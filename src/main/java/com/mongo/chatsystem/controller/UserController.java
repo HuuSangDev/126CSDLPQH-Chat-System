@@ -39,7 +39,7 @@ public class UserController {
         UserResponse result = userService.getMyInfo();
         return ApiResponse.success("Retrieved personal info successfully", result);
     }
-
+    
     @GetMapping("/{id}")
     public ApiResponse<UserResponse> getUserById(@PathVariable String id) {
         UserResponse result = userService.getUserById(id);

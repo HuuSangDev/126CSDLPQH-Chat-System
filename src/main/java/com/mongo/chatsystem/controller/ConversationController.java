@@ -1,0 +1,94 @@
+package com.mongo.chatsystem.controller;
+
+import com.mongo.chatsystem.dto.request.conversation.CreateConversationRequest;
+import com.mongo.chatsystem.dto.request.conversation.UpdateGroupConversationRequest;
+import com.mongo.chatsystem.dto.response.ApiResponse;
+import com.mongo.chatsystem.dto.response.conversation.ConversationDetailResponse;
+import com.mongo.chatsystem.dto.response.conversation.ConversationListResponse;
+import com.mongo.chatsystem.dto.response.conversation.ConversationResponse;
+import com.mongo.chatsystem.dto.response.conversation.DeleteConversationResponse;
+import com.mongo.chatsystem.service.ConversationService;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/v1/conversations")
+@RequiredArgsConstructor
+public class ConversationController extends BaseController {
+
+    private final ConversationService conversationService;
+
+    /**
+     * Tạo cuộc trò chuyện mới (DIRECT hoặc GROUP) hoặc trả về DIRECT conversation đã có (Idempotent).
+     */
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<ConversationResponse> createConversation(@RequestBody @Valid CreateConversationRequest request) {
+        String currentUserId = getCurrentUserId();
+        ConversationResponse result = conversationService.createConversation(currentUserId, request);
+        return ApiResponse.success("Conversation processed successfully", result);
+    }
+
+    /**
+     * Lấy danh sách cuộc trò chuyện của user hiện tại với phân trang Cursor (Keyset Pagination)
+     * Sort theo thứ tự ưu tiên: pinned DESC, lastMessageAt DESC, _id DESC
+     */
+    @GetMapping
+    public ApiResponse<ConversationListResponse> getConversations(
+            @RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "20") int limit,
+            @RequestParam(defaultValue = "false") Boolean archived) {
+        String currentUserId = getCurrentUserId();
+        ConversationListResponse result = conversationService.getConversations(currentUserId, cursor, limit, archived);
+        return ApiResponse.success("Retrieved conversations successfully", result);
+    }
+
+    /**
+     * Lấy thông tin chi tiết cuộc trò chuyện theo ID:
+     * - Phân nhánh DIRECT: Trả về otherUser (displayName, avatar, online), không trả name/avatar ở ngoài.
+     * - Phân nhánh GROUP: Trả về name, avatar, description, memberCount.
+     */
+    @GetMapping("/{conversationId}")
+    public ApiResponse<ConversationDetailResponse> getConversationDetail(@PathVariable String conversationId) {
+        String currentUserId = getCurrentUserId();
+        ConversationDetailResponse result = conversationService.getConversationDetail(currentUserId, conversationId);
+        return ApiResponse.success("Retrieved conversation detail successfully", result);
+    }
+
+    /**
+     * Cập nhật thông tin nhóm chat (GROUP). Chỉ áp dụng cho OWNER hoặc ADMIN.
+     * Tự động sinh SYSTEM message ghi nhận sự thay đổi.
+     */
+    @PatchMapping("/{conversationId}")
+    public ApiResponse<ConversationDetailResponse> updateGroupConversation(
+            @PathVariable String conversationId,
+            @RequestBody @Valid UpdateGroupConversationRequest request) {
+        String currentUserId = getCurrentUserId();
+        ConversationDetailResponse result = conversationService.updateGroupConversation(currentUserId, conversationId, request);
+        return ApiResponse.success("Group conversation updated successfully", result);
+    }
+
+    /**
+     * Xóa hoặc ẩn cuộc trò chuyện (Idempotent):
+     * - DIRECT: Chỉ ẩn phía tôi (hidden=true, ghi hiddenAtSeq); tự hiện lại khi có tin mới.
+     * - GROUP: OWNER = giải tán nhóm (soft delete, deletedAt); ADMIN/MEMBER = chỉ ẩn phía mình.
+     * - Không xóa dữ liệu tin nhắn vật lý.
+     */
+    @DeleteMapping("/{conversationId}")
+    public ApiResponse<DeleteConversationResponse> deleteOrHideConversation(@PathVariable String conversationId) {
+        String currentUserId = getCurrentUserId();
+        DeleteConversationResponse result = conversationService.deleteOrHideConversation(currentUserId, conversationId);
+        return ApiResponse.success("Conversation processed successfully", result);
+    }
+}

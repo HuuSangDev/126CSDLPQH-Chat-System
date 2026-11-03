@@ -47,6 +47,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         try {
             SignedJWT signedJWT = authenticationService.verifyToken(token, false);
             String username = signedJWT.getJWTClaimsSet().getSubject();
+            String userId = (String) signedJWT.getJWTClaimsSet().getClaim("userId");
             String scope = (String) signedJWT.getJWTClaimsSet().getClaim("scope");
 
             List<SimpleGrantedAuthority> authorities = Collections.emptyList();
@@ -56,8 +57,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         .toList();
             }
 
+            UserPrincipal userPrincipal = UserPrincipal.builder()
+                    .id(userId)
+                    .username(username)
+                    .build();
+
             UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
-                    username,
+                    userPrincipal,
                     null,
                     authorities
             );
