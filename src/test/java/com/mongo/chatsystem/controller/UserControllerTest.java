@@ -1,6 +1,7 @@
 package com.mongo.chatsystem.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mongo.chatsystem.configuration.SecurityUserProvider;
 import com.mongo.chatsystem.dto.request.user.UserCreationRequest;
 import com.mongo.chatsystem.dto.response.user.UserResponse;
 import com.mongo.chatsystem.entity.UserStatus;
@@ -35,6 +36,9 @@ class UserControllerTest {
 
     @Mock
     private UserService userService;
+
+    @Mock
+    private SecurityUserProvider securityUserProvider;
 
     @InjectMocks
     private UserController userController;

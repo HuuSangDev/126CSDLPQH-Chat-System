@@ -27,6 +27,7 @@ import com.mongo.chatsystem.repository.ConversationRepository;
 import com.mongo.chatsystem.repository.MessageRepository;
 import com.mongo.chatsystem.repository.UserConversationStateRepository;
 import com.mongo.chatsystem.repository.UserRepository;
+import com.mongo.chatsystem.service.ChatWebSocketService;
 import com.mongo.chatsystem.service.ConversationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -43,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -56,6 +58,7 @@ public class ConversationServiceImpl implements ConversationService {
     private final UserRepository userRepository;
     private final UserConversationStateRepository userConversationStateRepository;
     private final MessageRepository messageRepository;
+    private final ChatWebSocketService chatWebSocketService;
 
     @Override
     public ConversationResponse createConversation(String currentUserId, CreateConversationRequest request) {
@@ -363,7 +366,8 @@ public class ConversationServiceImpl implements ConversationService {
                         .build();
             }
 
-            long unreadCount = Math.max(0, conv.getLastSeq() - state.getLastReadSeq());
+            long lastSeq = conv.getLastSeq() != null ? conv.getLastSeq() : 0L;
+            long unreadCount = Math.max(0, lastSeq - state.getLastReadSeq());
 
             items.add(ConversationSummaryResponse.builder()
                     .id(conv.getId())
@@ -435,7 +439,7 @@ public class ConversationServiceImpl implements ConversationService {
                     .myRole(currentParticipant.getRole())
                     .settings(settings)
                     .lastReadSeq(state.getLastReadSeq())
-                    .lastSeq(conv.getLastSeq())
+                    .lastSeq(conv.getLastSeq() != null ? conv.getLastSeq() : 0L)
                     .createdAt(conv.getCreatedAt())
                     .build();
         } else {
@@ -449,7 +453,7 @@ public class ConversationServiceImpl implements ConversationService {
                     .myRole(currentParticipant.getRole())
                     .settings(settings)
                     .lastReadSeq(state.getLastReadSeq())
-                    .lastSeq(conv.getLastSeq())
+                    .lastSeq(conv.getLastSeq() != null ? conv.getLastSeq() : 0L)
                     .createdAt(conv.getCreatedAt())
                     .build();
         }
@@ -506,12 +510,14 @@ public class ConversationServiceImpl implements ConversationService {
 
         // Tạo SYSTEM Message thông báo sự thay đổi
         if (!changeDescription.isEmpty()) {
-            long newSeq = conv.getLastSeq() + 1;
+            long newSeq = (conv.getLastSeq() != null ? conv.getLastSeq() : 0L) + 1;
             conv.setLastSeq(newSeq);
 
             Message systemMessage = Message.builder()
                     .conversationId(conv.getId())
                     .senderId(currentUserId)
+                    .clientMsgId("sys_" + UUID.randomUUID())
+                    .seq(newSeq)
                     .type(MessageType.SYSTEM)
                     .content(changeDescription.toString().trim())
                     .createdAt(now)
@@ -537,7 +543,14 @@ public class ConversationServiceImpl implements ConversationService {
         }
         userConversationStateRepository.saveAll(states);
 
-        return getConversationDetail(currentUserId, conversationId);
+        ConversationDetailResponse detail = getConversationDetail(currentUserId, conversationId);
+        try {
+            chatWebSocketService.sendConversationEvent(conv, detail);
+        } catch (Exception ex) {
+            log.warn("Không thể gửi websocket event updateGroup: {}", ex.getMessage());
+        }
+
+        return detail;
     }
 
     @Override
@@ -601,13 +614,21 @@ public class ConversationServiceImpl implements ConversationService {
             log.info("Phát sự kiện conversation.deleted: Nhóm [{}] đã bị giải tán bởi OWNER [{}]. Yêu cầu ngắt room WebSocket.",
                     conversationId, currentUserId);
 
-            return DeleteConversationResponse.builder()
+            DeleteConversationResponse disbandResponse = DeleteConversationResponse.builder()
                     .conversationId(conversationId)
                     .type(ConversationType.GROUP)
                     .action("DISBANDED")
                     .hidden(true)
                     .deleted(true)
                     .build();
+
+            try {
+                chatWebSocketService.sendConversationEvent(conv, disbandResponse);
+            } catch (Exception ex) {
+                log.warn("Không thể gửi websocket event giải tán nhóm: {}", ex.getMessage());
+            }
+
+            return disbandResponse;
         } else {
             // ADMIN / MEMBER: Chỉ ẩn phía mình
             state.setHidden(true);

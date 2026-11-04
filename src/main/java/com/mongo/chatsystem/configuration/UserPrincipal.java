@@ -22,7 +22,7 @@ public class UserPrincipal implements Principal, Serializable {
 
     @Override
     public String getName() {
-        return username;
+        return id;
     }
 }
 

@@ -1,5 +1,6 @@
 package com.mongo.chatsystem.controller;
 
+import com.mongo.chatsystem.configuration.SecurityUserProvider;
 import com.mongo.chatsystem.configuration.UserPrincipal;
 import com.mongo.chatsystem.dto.request.conversation.CreateConversationRequest;
 import com.mongo.chatsystem.dto.request.conversation.UpdateGroupConversationRequest;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -51,6 +53,9 @@ class ConversationControllerTest {
 
     @Mock
     private ConversationService conversationService;
+
+    @Spy
+    private SecurityUserProvider securityUserProvider;
 
     @InjectMocks
     private ConversationController conversationController;
