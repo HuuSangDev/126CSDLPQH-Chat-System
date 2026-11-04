@@ -7,6 +7,8 @@ import lombok.NoArgsConstructor;
 import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.LastModifiedDate;
+import org.springframework.data.mongodb.core.index.CompoundIndex;
+import org.springframework.data.mongodb.core.index.CompoundIndexes;
 import org.springframework.data.mongodb.core.mapping.Document;
 import org.springframework.data.mongodb.core.mapping.Field;
 import org.springframework.data.mongodb.core.mapping.FieldType;
@@ -20,6 +22,14 @@ import java.util.List;
 @NoArgsConstructor
 @AllArgsConstructor
 @Document(collection = "messages")
+@CompoundIndexes({
+        // 1. Phân trang tin nhắn siêu tốc theo sequence giảm dần và bảo đảm seq duy nhất trong 1 conversation
+        @CompoundIndex(name = "msg_conv_seq_idx", def = "{'conversationId': 1, 'seq': -1}", unique = true),
+        // 2. Chống gửi trùng lặp (Idempotency) khi client retry với cùng clientMsgId trong cùng conversation
+        @CompoundIndex(name = "msg_conv_client_msg_id_idx", def = "{'conversationId': 1, 'clientMsgId': 1}", unique = true, sparse = true),
+        // 3. Phân trang dự phòng theo thời gian tạo tin nhắn
+        @CompoundIndex(name = "msg_conv_created_at_idx", def = "{'conversationId': 1, 'createdAt': -1}")
+})
 public class Message {
 
     @Id
@@ -31,6 +41,20 @@ public class Message {
 
     @Field("senderId")
     private String senderId;
+
+    /**
+     * ID tin nhắn do phía client tự sinh (UUID v4) trước khi gửi.
+     * Dùng làm Idempotency Key để chống gửi trùng lặp khi client bị mất kết nối mạng và retry.
+     */
+    @Field("clientMsgId")
+    private String clientMsgId;
+
+    /**
+     * Số thứ tự tuần tự tăng dần (Monotonically Increasing Sequence: 1, 2, 3...) của tin nhắn trong cuộc trò chuyện.
+     * Dùng để phân trang con trỏ tin nhắn chính xác và tính unreadCount = lastSeq - lastReadSeq.
+     */
+    @Field("seq")
+    private Long seq;
 
     @Field("type")
     @Builder.Default
@@ -62,4 +86,3 @@ public class Message {
     @Field("updatedAt")
     private Instant updatedAt;
 }
-

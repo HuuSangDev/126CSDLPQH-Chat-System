@@ -1,5 +1,6 @@
 package com.mongo.chatsystem.service;
 
+import com.mongo.chatsystem.configuration.SecurityUserProvider;
 import com.mongo.chatsystem.dto.request.user.UserCreationRequest;
 import com.mongo.chatsystem.dto.request.user.UserUpdateRequest;
 import com.mongo.chatsystem.dto.response.user.UserResponse;
@@ -36,6 +37,9 @@ class UserServiceTest {
 
     @Mock
     private PasswordEncoder passwordEncoder;
+
+    @Mock
+    private SecurityUserProvider securityUserProvider;
 
     @InjectMocks
     private UserServiceImpl userService;

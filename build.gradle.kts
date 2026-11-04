@@ -38,6 +38,8 @@ dependencies {
 	// MapStruct for DTO mapping
 	implementation("org.mapstruct:mapstruct:1.6.3")
 
+	implementation("org.springframework.boot:spring-boot-starter-websocket")
+
 	// Lombok
 	compileOnly("org.projectlombok:lombok")
 	annotationProcessor("org.projectlombok:lombok")
@@ -51,6 +53,7 @@ dependencies {
 	testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 	testAnnotationProcessor("org.projectlombok:lombok")
 	testAnnotationProcessor("org.mapstruct:mapstruct-processor:1.6.3")
+
 }
 
 tasks.withType<Test> {

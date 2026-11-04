@@ -53,7 +53,19 @@ public class V002__InitConversationsAndMessagesCollectionsChangeUnit {
         // 3. Thiết lập Indexes cho Collection 'messages'
         IndexOperations msgIndexOps = mongoTemplate.indexOps(MESSAGES_COLLECTION);
 
-        // Compound Index cốt lõi cho chat: Phân trang tin nhắn theo cuộc trò chuyện và thời gian (Cursor-based Pagination)
+        // 3.1 Compound Index cốt lõi: Phân trang theo seq giảm dần và đảm bảo tính duy nhất của seq trong conversation
+        org.bson.Document msgSeqCompoundDoc = new org.bson.Document();
+        msgSeqCompoundDoc.put("conversationId", 1);
+        msgSeqCompoundDoc.put("seq", -1);
+        msgIndexOps.createIndex(new CompoundIndexDefinition(msgSeqCompoundDoc).unique());
+
+        // 3.2 Compound Unique Sparse Index: Chống gửi trùng lặp tin nhắn khi client retry với cùng clientMsgId
+        org.bson.Document msgClientMsgIdCompoundDoc = new org.bson.Document();
+        msgClientMsgIdCompoundDoc.put("conversationId", 1);
+        msgClientMsgIdCompoundDoc.put("clientMsgId", 1);
+        msgIndexOps.createIndex(new CompoundIndexDefinition(msgClientMsgIdCompoundDoc).unique().sparse());
+
+        // 3.3 Compound Index phân trang theo thời gian tạo tin nhắn
         org.bson.Document msgCompoundDoc = new org.bson.Document();
         msgCompoundDoc.put("conversationId", 1);
         msgCompoundDoc.put("createdAt", -1);
@@ -90,6 +102,8 @@ public class V002__InitConversationsAndMessagesCollectionsChangeUnit {
                         .append("contentPreview", "Hello!")
                         .append("type", "TEXT")
                         .append("createdAt", Date.from(Instant.parse("2026-11-02T08:30:00Z"))))
+                .append("lastSeq", 2L)
+                .append("lastMessageAt", Date.from(Instant.parse("2026-11-02T08:35:00Z")))
                 .append("createdAt", Date.from(Instant.parse("2026-11-02T08:00:00Z")))
                 .append("updatedAt", Date.from(Instant.parse("2026-11-02T08:30:00Z")));
 
@@ -111,6 +125,8 @@ public class V002__InitConversationsAndMessagesCollectionsChangeUnit {
                                 .append("role", "MEMBER")
                                 .append("joinedAt", Date.from(Instant.parse("2026-11-02T08:00:00Z")))
                 ))
+                .append("lastSeq", 0L)
+                .append("lastMessageAt", Date.from(Instant.parse("2026-11-02T08:00:00Z")))
                 .append("createdAt", Date.from(Instant.parse("2026-11-02T08:00:00Z")))
                 .append("updatedAt", Date.from(Instant.parse("2026-11-02T08:00:00Z")));
 
@@ -121,6 +137,8 @@ public class V002__InitConversationsAndMessagesCollectionsChangeUnit {
                 .append("_id", messageId1)
                 .append("conversationId", directConvId.toHexString())
                 .append("senderId", "user_id_1")
+                .append("clientMsgId", "cmsg_00000000-0000-0000-0000-000000000001")
+                .append("seq", 1L)
                 .append("type", "TEXT")
                 .append("content", "Hello everyone!")
                 .append("attachments", List.of())
@@ -135,6 +153,8 @@ public class V002__InitConversationsAndMessagesCollectionsChangeUnit {
                 .append("_id", messageId2)
                 .append("conversationId", directConvId.toHexString())
                 .append("senderId", "user_id_2")
+                .append("clientMsgId", "cmsg_00000000-0000-0000-0000-000000000002")
+                .append("seq", 2L)
                 .append("type", "IMAGE")
                 .append("content", "Check this image!")
                 .append("attachments", List.of(

@@ -7,9 +7,18 @@ import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface MessageRepository extends MongoRepository<Message, String> {
+
+    Optional<Message> findByConversationIdAndClientMsgId(String conversationId, String clientMsgId);
+
+    List<Message> findByConversationIdAndDeletedFalseOrderBySeqDesc(String conversationId, Pageable pageable);
+
+    List<Message> findByConversationIdAndSeqLessThanAndDeletedFalseOrderBySeqDesc(
+            String conversationId, Long seq, Pageable pageable
+    );
 
     List<Message> findByConversationIdAndDeletedFalseOrderByCreatedAtDesc(String conversationId, Pageable pageable);
 

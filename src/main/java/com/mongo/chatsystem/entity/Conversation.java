@@ -60,7 +60,7 @@ public class Conversation {
 
     @Builder.Default
     @Field("lastSeq")
-    private long lastSeq = 0L;
+    private Long lastSeq = 0L;
 
     @Field("lastMessageAt")
     private Instant lastMessageAt;

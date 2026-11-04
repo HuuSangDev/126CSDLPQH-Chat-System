@@ -1,5 +1,6 @@
 package com.mongo.chatsystem.controller;
 
+import com.mongo.chatsystem.configuration.SecurityUserProvider;
 import com.mongo.chatsystem.dto.request.conversation.CreateConversationRequest;
 import com.mongo.chatsystem.dto.request.conversation.UpdateGroupConversationRequest;
 import com.mongo.chatsystem.dto.response.ApiResponse;
@@ -25,9 +26,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/conversations")
 @RequiredArgsConstructor
-public class ConversationController extends BaseController {
+public class ConversationController {
 
     private final ConversationService conversationService;
+    private final SecurityUserProvider securityUserProvider;
 
     /**
      * Tạo cuộc trò chuyện mới (DIRECT hoặc GROUP) hoặc trả về DIRECT conversation đã có (Idempotent).
@@ -35,7 +37,7 @@ public class ConversationController extends BaseController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<ConversationResponse> createConversation(@RequestBody @Valid CreateConversationRequest request) {
-        String currentUserId = getCurrentUserId();
+        String currentUserId = securityUserProvider.getCurrentUserId();
         ConversationResponse result = conversationService.createConversation(currentUserId, request);
         return ApiResponse.success("Conversation processed successfully", result);
     }
@@ -49,7 +51,7 @@ public class ConversationController extends BaseController {
             @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "20") int limit,
             @RequestParam(defaultValue = "false") Boolean archived) {
-        String currentUserId = getCurrentUserId();
+        String currentUserId = securityUserProvider.getCurrentUserId();
         ConversationListResponse result = conversationService.getConversations(currentUserId, cursor, limit, archived);
         return ApiResponse.success("Retrieved conversations successfully", result);
     }
@@ -61,7 +63,7 @@ public class ConversationController extends BaseController {
      */
     @GetMapping("/{conversationId}")
     public ApiResponse<ConversationDetailResponse> getConversationDetail(@PathVariable String conversationId) {
-        String currentUserId = getCurrentUserId();
+        String currentUserId = securityUserProvider.getCurrentUserId();
         ConversationDetailResponse result = conversationService.getConversationDetail(currentUserId, conversationId);
         return ApiResponse.success("Retrieved conversation detail successfully", result);
     }
@@ -74,7 +76,7 @@ public class ConversationController extends BaseController {
     public ApiResponse<ConversationDetailResponse> updateGroupConversation(
             @PathVariable String conversationId,
             @RequestBody @Valid UpdateGroupConversationRequest request) {
-        String currentUserId = getCurrentUserId();
+        String currentUserId = securityUserProvider.getCurrentUserId();
         ConversationDetailResponse result = conversationService.updateGroupConversation(currentUserId, conversationId, request);
         return ApiResponse.success("Group conversation updated successfully", result);
     }
@@ -87,7 +89,7 @@ public class ConversationController extends BaseController {
      */
     @DeleteMapping("/{conversationId}")
     public ApiResponse<DeleteConversationResponse> deleteOrHideConversation(@PathVariable String conversationId) {
-        String currentUserId = getCurrentUserId();
+        String currentUserId = securityUserProvider.getCurrentUserId();
         DeleteConversationResponse result = conversationService.deleteOrHideConversation(currentUserId, conversationId);
         return ApiResponse.success("Conversation processed successfully", result);
     }

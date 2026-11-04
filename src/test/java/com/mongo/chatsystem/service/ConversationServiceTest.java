@@ -66,6 +66,9 @@ class ConversationServiceTest {
     @Mock
     private MessageRepository messageRepository;
 
+    @Mock
+    private ChatWebSocketService chatWebSocketService;
+
     @InjectMocks
     private ConversationServiceImpl conversationService;
 

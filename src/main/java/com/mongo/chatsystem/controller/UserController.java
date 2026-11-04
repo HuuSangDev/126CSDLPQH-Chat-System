@@ -1,5 +1,6 @@
 package com.mongo.chatsystem.controller;
 
+import com.mongo.chatsystem.configuration.SecurityUserProvider;
 import com.mongo.chatsystem.dto.request.user.ChangePasswordRequest;
 import com.mongo.chatsystem.dto.request.user.UserCreationRequest;
 import com.mongo.chatsystem.dto.request.user.UserUpdateRequest;
@@ -26,6 +27,7 @@ import java.util.List;
 public class UserController {
 
     private final UserService userService;
+    private final SecurityUserProvider securityUserProvider;
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)

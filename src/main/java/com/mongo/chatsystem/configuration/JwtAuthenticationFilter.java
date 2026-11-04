@@ -57,10 +57,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         .toList();
             }
 
-            UserPrincipal userPrincipal = UserPrincipal.builder()
-                    .id(userId)
-                    .username(username)
-                    .build();
+            String email = (String) signedJWT.getJWTClaimsSet().getClaim("email");
+            if (email == null) {
+                email = username;
+            }
+
+            JwtUserDetails userPrincipal = new JwtUserDetails(userId, email, authorities);
 
             UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                     userPrincipal,
