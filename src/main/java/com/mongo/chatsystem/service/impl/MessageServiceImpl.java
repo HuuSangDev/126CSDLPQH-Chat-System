@@ -1,6 +1,7 @@
 package com.mongo.chatsystem.service.impl;
 
 import com.mongo.chatsystem.dto.request.message.SendMessageRequest;
+import com.mongo.chatsystem.dto.response.message.MessageListResponse;
 import com.mongo.chatsystem.dto.response.message.MessageResponse;
 import com.mongo.chatsystem.entity.*;
 import com.mongo.chatsystem.exception.AppException;
@@ -11,6 +12,7 @@ import com.mongo.chatsystem.repository.MessageRepository;
 import com.mongo.chatsystem.repository.UserConversationStateRepository;
 import com.mongo.chatsystem.service.ChatWebSocketService;
 import com.mongo.chatsystem.service.MessageService;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.util.StringUtils;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -102,6 +104,61 @@ public class MessageServiceImpl implements MessageService {
 
 
         return response;
+    }
+
+    @Override
+    public MessageListResponse getMessages(String currentUserId,
+                                           String conversationId,
+                                           String nextCursor,
+                                           int limit) {
+
+        Conversation conversation = conversationRepository.findById(conversationId)
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+        if (conversation.isDeleted()) {
+            throw new AppException(ErrorCode.CONVERSATION_NOT_FOUND);
+        }
+        // 2. Kiểm tra user có phải là thành viên trong phòng chat hay không
+        boolean isParticipant = conversation.getParticipants().stream()
+                .anyMatch(p -> p.getUserId().equals(currentUserId));
+        if (!isParticipant) {
+            throw new AppException(ErrorCode.UNAUTHORIZED);
+        }
+
+        int safeLimit = (limit <= 0 || limit > 50) ? 20 : limit;
+
+        PageRequest pageRequest= PageRequest.of(0,safeLimit+1);
+
+        List<Message>rawMessages;
+        if (StringUtils.hasText(nextCursor)) {
+            try {
+                long cursorSeq = Long.parseLong(nextCursor.trim());
+                rawMessages = messageRepository
+                        .findByConversationIdAndSeqLessThanAndDeletedFalseOrderBySeqDesc(conversationId, cursorSeq, pageRequest);
+            } catch (NumberFormatException e) {
+                throw new AppException(ErrorCode.INVALID_CURSOR);
+            }
+        } else {
+            rawMessages = messageRepository
+                    .findByConversationIdAndDeletedFalseOrderBySeqDesc(conversationId, pageRequest);
+        }
+
+        boolean hasNext = rawMessages.size() > safeLimit;
+        List<Message> messages = hasNext ? rawMessages.subList(0, safeLimit) : rawMessages;
+
+        List<MessageResponse> items = messages.stream()
+                .map(messageMapper::toMessageResponse)
+                .toList();
+
+        String calculatedNextCursor = null;
+        if (hasNext && !messages.isEmpty()) {
+            Message oldestMsgInPage = messages.get(messages.size() - 1);
+            if (oldestMsgInPage.getSeq() != null) {
+                calculatedNextCursor = String.valueOf(oldestMsgInPage.getSeq());
+            }
+        }
+
+        return new MessageListResponse(items, calculatedNextCursor, hasNext);
+
     }
 
     private void updateParticipantsStates(Conversation conversation, String senderId, long newSeq, Instant now) {
