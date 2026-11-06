@@ -20,5 +20,11 @@ public class Participant {
 
     @Builder.Default
     private Instant joinedAt = Instant.now();
+
+    private Instant leftAt;
+
+    public boolean isActive() {
+        return leftAt == null;
+    }
 }
 

@@ -49,5 +49,34 @@ public class ChatWebSocketServiceImpl implements ChatWebSocketService {
             }
         }
     }
+
+    @Override
+    public void sendMemberAddedEvent(Conversation conversation, Object memberAddedPayload) {
+        if (conversation == null) {
+            return;
+        }
+
+        // 1. Phát event tới topic conversation
+        try {
+            messagingTemplate.convertAndSend("/topic/conversations/" + conversation.getId(), memberAddedPayload);
+            log.debug("Đã phát WebSocket member.added tới /topic/conversations/{}", conversation.getId());
+        } catch (Exception ex) {
+            log.error("Lỗi khi phát WebSocket topic member.added: {}", ex.getMessage());
+        }
+
+        // 2. Phát tới queue của từng thành viên active
+        if (conversation.getParticipants() != null) {
+            for (Participant p : conversation.getParticipants()) {
+                if (p.getLeftAt() == null) {
+                    try {
+                        messagingTemplate.convertAndSendToUser(p.getUserId(), USER_QUEUE_CONVERSATIONS, memberAddedPayload);
+                        log.debug("Đã gửi member.added event tới user [{}]", p.getUserId());
+                    } catch (Exception ex) {
+                        log.error("Lỗi khi gửi member.added event tới user [{}]: {}", p.getUserId(), ex.getMessage());
+                    }
+                }
+            }
+        }
+    }
 }
 

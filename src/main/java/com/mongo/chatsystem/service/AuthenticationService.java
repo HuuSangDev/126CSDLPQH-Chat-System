@@ -21,5 +21,7 @@ public interface AuthenticationService {
 
     String generateToken(User user);
 
+    String generateRefreshToken(User user);
+
     SignedJWT verifyToken(String token, boolean isRefresh);
 }

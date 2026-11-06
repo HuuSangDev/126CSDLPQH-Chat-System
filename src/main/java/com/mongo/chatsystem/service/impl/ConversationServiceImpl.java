@@ -1,8 +1,10 @@
 package com.mongo.chatsystem.service.impl;
 
+import com.mongo.chatsystem.dto.request.conversation.AddMembersRequest;
 import com.mongo.chatsystem.dto.request.conversation.ConversationCursor;
 import com.mongo.chatsystem.dto.request.conversation.CreateConversationRequest;
 import com.mongo.chatsystem.dto.request.conversation.UpdateGroupConversationRequest;
+import com.mongo.chatsystem.dto.response.conversation.AddMembersResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationDetailResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationListResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationResponse;
@@ -10,8 +12,10 @@ import com.mongo.chatsystem.dto.response.conversation.ConversationSettingsRespon
 import com.mongo.chatsystem.dto.response.conversation.ConversationSummaryResponse;
 import com.mongo.chatsystem.dto.response.conversation.DeleteConversationResponse;
 import com.mongo.chatsystem.dto.response.conversation.LastMessageResponse;
+import com.mongo.chatsystem.dto.response.conversation.MemberAddedEventPayload;
 import com.mongo.chatsystem.dto.response.conversation.OtherUserResponse;
 import com.mongo.chatsystem.dto.response.conversation.ParticipantResponse;
+import com.mongo.chatsystem.dto.response.conversation.SkippedMemberResponse;
 import com.mongo.chatsystem.entity.Conversation;
 import com.mongo.chatsystem.entity.ConversationType;
 import com.mongo.chatsystem.entity.LastMessage;
@@ -21,6 +25,7 @@ import com.mongo.chatsystem.entity.Participant;
 import com.mongo.chatsystem.entity.ParticipantRole;
 import com.mongo.chatsystem.entity.User;
 import com.mongo.chatsystem.entity.UserConversationState;
+import com.mongo.chatsystem.enums.AddMemberPolicy;
 import com.mongo.chatsystem.exception.AppException;
 import com.mongo.chatsystem.exception.ErrorCode;
 import com.mongo.chatsystem.repository.ConversationRepository;
@@ -435,7 +440,7 @@ public class ConversationServiceImpl implements ConversationService {
                     .id(conv.getId())
                     .type(ConversationType.DIRECT)
                     .otherUser(otherUserDto)
-                    .memberCount(conv.getParticipants().size())
+                    .memberCount(conv.getParticipants() != null ? (int) conv.getParticipants().stream().filter(p -> p.getLeftAt() == null).count() : 0)
                     .myRole(currentParticipant.getRole())
                     .settings(settings)
                     .lastReadSeq(state.getLastReadSeq())
@@ -449,7 +454,7 @@ public class ConversationServiceImpl implements ConversationService {
                     .name(conv.getName())
                     .avatar(conv.getAvatar())
                     .description(conv.getDescription())
-                    .memberCount(conv.getParticipants().size())
+                    .memberCount(conv.getParticipants() != null ? (int) conv.getParticipants().stream().filter(p -> p.getLeftAt() == null).count() : 0)
                     .myRole(currentParticipant.getRole())
                     .settings(settings)
                     .lastReadSeq(state.getLastReadSeq())
@@ -648,6 +653,225 @@ public class ConversationServiceImpl implements ConversationService {
                     .deleted(conv.isDeleted())
                     .build();
         }
+    }
+
+    public static final int MAX_GROUP_MEMBERS = 100;
+
+    @Override
+    public AddMembersResponse addMembers(String currentUserId, String conversationId, AddMembersRequest request) {
+        Conversation conv = conversationRepository.findById(conversationId)
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+
+        if (conv.isDeleted()) {
+            throw new AppException(ErrorCode.CONVERSATION_NOT_FOUND);
+        }
+
+        // 1. Chỉ áp dụng cho GROUP
+        if (conv.getType() != ConversationType.GROUP) {
+            throw new AppException(ErrorCode.NOT_A_GROUP);
+        }
+
+        // 2. Quyền: ADMIN/OWNER (cấu hình addMemberPolicy = ADMIN_ONLY | ALL_MEMBERS; mặc định ADMIN_ONLY)
+        Participant currentParticipant = conv.getParticipants().stream()
+                .filter(p -> p.getUserId().equals(currentUserId) && p.getLeftAt() == null)
+                .findFirst()
+                .orElseThrow(() -> new AppException(ErrorCode.UNAUTHORIZED));
+
+        AddMemberPolicy policy = conv.getAddMemberPolicy();
+        if (policy == AddMemberPolicy.ADMIN_ONLY) {
+            if (currentParticipant.getRole() != ParticipantRole.OWNER && currentParticipant.getRole() != ParticipantRole.ADMIN) {
+                throw new AppException(ErrorCode.FORBIDDEN_OPERATION);
+            }
+        }
+
+        // 3. Chuẩn hóa userIds
+        List<String> rawUserIds = request.getUserIds();
+        if (rawUserIds == null || rawUserIds.isEmpty()) {
+            throw new AppException(ErrorCode.INVALID_REQUEST);
+        }
+
+        List<String> targetUserIds = rawUserIds.stream().distinct().toList();
+
+        Map<String, Participant> participantMap = conv.getParticipants().stream()
+                .collect(Collectors.toMap(Participant::getUserId, Function.identity(), (p1, p2) -> p1));
+
+        List<String> userIdsToVerify = new ArrayList<>();
+        List<SkippedMemberResponse> skipped = new ArrayList<>();
+
+        for (String uid : targetUserIds) {
+            Participant existing = participantMap.get(uid);
+            if (existing != null && existing.getLeftAt() == null) {
+                skipped.add(new SkippedMemberResponse(uid, "ALREADY_MEMBER"));
+            } else {
+                userIdsToVerify.add(uid);
+            }
+        }
+
+        // Chặn user đã là thành viên -> 409 ALREADY_MEMBER (nếu chỉ thêm 1 người và người đó đã ở trong nhóm)
+        if (targetUserIds.size() == 1 && !skipped.isEmpty() && userIdsToVerify.isEmpty()) {
+            throw new AppException(ErrorCode.ALREADY_MEMBER);
+        }
+
+        // 4. Lấy thông tin user hợp lệ từ DB
+        Map<String, User> userEntityMap = userRepository.findAllById(userIdsToVerify).stream()
+                .collect(Collectors.toMap(User::getId, Function.identity()));
+
+        List<User> validUsersToAdd = new ArrayList<>();
+        for (String uid : userIdsToVerify) {
+            User u = userEntityMap.get(uid);
+            if (u == null) {
+                skipped.add(new SkippedMemberResponse(uid, "USER_NOT_FOUND"));
+            } else if (!u.isActive()) {
+                skipped.add(new SkippedMemberResponse(uid, "USER_INACTIVE"));
+            } else {
+                validUsersToAdd.add(u);
+            }
+        }
+
+        // 5. Kiểm tra giới hạn số thành viên của nhóm
+        long currentActiveCount = conv.getParticipants().stream()
+                .filter(p -> p.getLeftAt() == null)
+                .count();
+
+        if (currentActiveCount + validUsersToAdd.size() > MAX_GROUP_MEMBERS) {
+            throw new AppException(ErrorCode.MEMBER_LIMIT_EXCEEDED);
+        }
+
+        List<ParticipantResponse> addedResponses = new ArrayList<>();
+        Instant now = Instant.now();
+        final String convId = conv.getId();
+
+        if (!validUsersToAdd.isEmpty()) {
+            List<UserConversationState> statesToSave = new ArrayList<>();
+
+            for (User u : validUsersToAdd) {
+                Participant p = participantMap.get(u.getId());
+                if (p != null) {
+                    // Cho phép thêm lại người đã rời (set leftAt = null, joinedAt mới)
+                    p.setLeftAt(null);
+                    p.setJoinedAt(now);
+                    p.setRole(ParticipantRole.MEMBER);
+                } else {
+                    // Thêm mới thành viên
+                    p = Participant.builder()
+                            .userId(u.getId())
+                            .role(ParticipantRole.MEMBER)
+                            .joinedAt(now)
+                            .leftAt(null)
+                            .build();
+                    conv.getParticipants().add(p);
+                }
+
+                // Cập nhật hoặc tạo mới UserConversationState
+                UserConversationState state = userConversationStateRepository
+                        .findByUserIdAndConversationId(u.getId(), convId)
+                        .orElseGet(() -> UserConversationState.builder()
+                                .userId(u.getId())
+                                .conversationId(convId)
+                                .pinned(false)
+                                .muted(false)
+                                .archived(false)
+                                .lastReadSeq(0L)
+                                .build());
+
+                state.setHidden(false);
+                state.setHiddenAtSeq(null);
+                state.setHiddenAt(null);
+                state.setMyRole(ParticipantRole.MEMBER);
+                state.setLastMessageAt(now);
+                state.setUpdatedAt(now);
+                statesToSave.add(state);
+
+                addedResponses.add(ParticipantResponse.builder()
+                        .userId(u.getId())
+                        .username(u.getUsername())
+                        .displayName(u.getDisplayName())
+                        .avatar(u.getAvatar())
+                        .role(ParticipantRole.MEMBER)
+                        .joinedAt(now)
+                        .build());
+            }
+
+            userConversationStateRepository.saveAll(statesToSave);
+
+            // 6. Sinh SYSTEM message thông báo đã thêm thành viên
+            User currentU = userRepository.findById(currentUserId).orElse(null);
+            String adderName = currentU != null
+                    ? (currentU.getDisplayName() != null && !currentU.getDisplayName().isBlank() ? currentU.getDisplayName() : currentU.getUsername())
+                    : "Admin";
+
+            String addedNames = validUsersToAdd.stream()
+                    .map(u -> u.getDisplayName() != null && !u.getDisplayName().isBlank() ? u.getDisplayName() : u.getUsername())
+                    .collect(Collectors.joining(", "));
+
+            String sysContent = adderName + " đã thêm " + addedNames + " vào nhóm";
+
+            long newSeq = (conv.getLastSeq() != null ? conv.getLastSeq() : 0L) + 1;
+            conv.setLastSeq(newSeq);
+            conv.setLastMessageAt(now);
+            conv.setUpdatedAt(now);
+
+            Message systemMessage = Message.builder()
+                    .conversationId(conv.getId())
+                    .senderId(currentUserId)
+                    .clientMsgId("sys_" + UUID.randomUUID())
+                    .seq(newSeq)
+                    .type(MessageType.SYSTEM)
+                    .content(sysContent)
+                    .createdAt(now)
+                    .build();
+            Message savedSysMsg = messageRepository.save(systemMessage);
+
+            conv.setLastMessage(LastMessage.builder()
+                    .messageId(savedSysMsg.getId())
+                    .senderId(currentUserId)
+                    .contentPreview(sysContent)
+                    .type(MessageType.SYSTEM)
+                    .createdAt(now)
+                    .build());
+
+            conv = conversationRepository.save(conv);
+
+            // Cập nhật lastMessageAt trên toàn bộ user_conversation_states của nhóm
+            List<UserConversationState> allStates = userConversationStateRepository.findByConversationId(conv.getId());
+            for (UserConversationState st : allStates) {
+                st.setLastMessageAt(now);
+                st.setUpdatedAt(now);
+            }
+            userConversationStateRepository.saveAll(allStates);
+
+            // 7. Phát WebSocket event member.added
+            int totalActive = (int) conv.getParticipants().stream().filter(p -> p.getLeftAt() == null).count();
+            MemberAddedEventPayload eventPayload = MemberAddedEventPayload.builder()
+                    .event("member.added")
+                    .type("MEMBER_ADDED")
+                    .conversationId(conv.getId())
+                    .addedBy(currentUserId)
+                    .added(addedResponses)
+                    .totalMembers(totalActive)
+                    .timestamp(now)
+                    .build();
+
+            try {
+                chatWebSocketService.sendMemberAddedEvent(conv, eventPayload);
+            } catch (Exception ex) {
+                log.warn("Không thể gửi websocket event member.added: {}", ex.getMessage());
+            }
+
+            try {
+                chatWebSocketService.sendNewMessageEvent(conv, savedSysMsg);
+            } catch (Exception ex) {
+                log.warn("Không thể gửi system message qua websocket: {}", ex.getMessage());
+            }
+        }
+
+        int totalMembers = (int) conv.getParticipants().stream().filter(p -> p.getLeftAt() == null).count();
+
+        return AddMembersResponse.builder()
+                .added(addedResponses)
+                .skipped(skipped)
+                .totalMembers(totalMembers)
+                .build();
     }
 
     private UserConversationState createDefaultState(String userId, Conversation conv, ParticipantRole role) {

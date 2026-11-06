@@ -1,9 +1,11 @@
 package com.mongo.chatsystem.controller;
 
 import com.mongo.chatsystem.configuration.SecurityUserProvider;
+import com.mongo.chatsystem.dto.request.conversation.AddMembersRequest;
 import com.mongo.chatsystem.dto.request.conversation.CreateConversationRequest;
 import com.mongo.chatsystem.dto.request.conversation.UpdateGroupConversationRequest;
 import com.mongo.chatsystem.dto.response.ApiResponse;
+import com.mongo.chatsystem.dto.response.conversation.AddMembersResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationDetailResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationListResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationResponse;
@@ -92,5 +94,21 @@ public class ConversationController {
         String currentUserId = securityUserProvider.getCurrentUserId();
         DeleteConversationResponse result = conversationService.deleteOrHideConversation(currentUserId, conversationId);
         return ApiResponse.success("Conversation processed successfully", result);
+    }
+
+    /**
+     * [BE] POST /api/v1/conversations/{id}/members – Thêm thành viên vào nhóm (chỉ GROUP).
+     * Body: userIds[] (hỗ trợ batch nhiều người).
+     * Quyền: ADMIN/OWNER (cấu hình addMemberPolicy = ADMIN_ONLY | ALL_MEMBERS; mặc định ADMIN_ONLY).
+     * Chặn user đã là thành viên -> 409 ALREADY_MEMBER (batch: trả added[] / skipped[]); cho phép thêm lại người đã rời.
+     * Kiểm tra giới hạn số thành viên; sinh system message; phát member.added.
+     */
+    @PostMapping("/{conversationId}/members")
+    public ApiResponse<AddMembersResponse> addMembers(
+            @PathVariable String conversationId,
+            @RequestBody @Valid AddMembersRequest request) {
+        String currentUserId = securityUserProvider.getCurrentUserId();
+        AddMembersResponse result = conversationService.addMembers(currentUserId, conversationId, request);
+        return ApiResponse.success("Members processed successfully", result);
     }
 }

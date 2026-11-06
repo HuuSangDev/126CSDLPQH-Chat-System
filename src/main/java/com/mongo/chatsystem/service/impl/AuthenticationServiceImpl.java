@@ -55,6 +55,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
     @Override
     public AuthenticationResponse login(LoginRequest request) {
         User user = userRepository.findByUsername(request.getUsername())
+                .or(() -> userRepository.findByEmail(request.getUsername()))
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_EXISTED));
 
         if (!user.isActive()) {
@@ -66,11 +67,13 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             throw new AppException(ErrorCode.PASSWORD_INCORRECT);
         }
 
-        String token = generateToken(user);
+        String accessToken = generateToken(user);
+        String refreshToken = generateRefreshToken(user);
         Date expiryTime = Date.from(Instant.now().plus(validDuration, ChronoUnit.SECONDS));
 
         return AuthenticationResponse.builder()
-                .token(token)
+                .accessToken(accessToken)
+                .refreshToken(refreshToken)
                 .authenticated(true)
                 .expiryTime(expiryTime)
                 .build();
@@ -92,17 +95,24 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
     @Override
     public void logout(LogoutRequest request) {
+        String tokenToRevoke = request != null ? request.getToken() : null;
+        if (tokenToRevoke == null || tokenToRevoke.isBlank()) {
+            return;
+        }
+
         try {
-            SignedJWT signToken = verifyToken(request.getToken(), true);
+            SignedJWT signToken = verifyToken(tokenToRevoke, false);
             String jit = signToken.getJWTClaimsSet().getJWTID();
             Date expiryTime = signToken.getJWTClaimsSet().getExpirationTime();
 
-            InvalidatedToken invalidatedToken = InvalidatedToken.builder()
-                    .id(jit)
-                    .expiryTime(expiryTime)
-                    .build();
+            if (jit != null) {
+                InvalidatedToken invalidatedToken = InvalidatedToken.builder()
+                        .id(jit)
+                        .expiryTime(expiryTime != null ? expiryTime : new Date())
+                        .build();
 
-            invalidatedTokenRepository.save(invalidatedToken);
+                invalidatedTokenRepository.save(invalidatedToken);
+            }
         } catch (AppException | ParseException e) {
             log.warn("Token is invalid or already expired during logout: {}", e.getMessage());
         }
@@ -110,18 +120,31 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
     @Override
     public AuthenticationResponse refreshToken(RefreshTokenRequest request) {
+        String tokenToVerify = request != null ? request.getEffectiveToken() : null;
+        if (tokenToVerify == null || tokenToVerify.isBlank()) {
+            throw new AppException(ErrorCode.INVALID_TOKEN);
+        }
+
         try {
-            SignedJWT signedJWT = verifyToken(request.getToken(), true);
+            SignedJWT signedJWT = verifyToken(tokenToVerify, true);
+
+            Object tokenType = signedJWT.getJWTClaimsSet().getClaim("tokenType");
+            if (tokenType != null && !"REFRESH_TOKEN".equals(tokenType.toString())) {
+                log.warn("Token used for refresh is not a REFRESH_TOKEN: {}", tokenType);
+                throw new AppException(ErrorCode.INVALID_TOKEN);
+            }
 
             String jit = signedJWT.getJWTClaimsSet().getJWTID();
             Date expiryTime = signedJWT.getJWTClaimsSet().getExpirationTime();
 
-            // Vô hiệu hóa token cũ để chống tấn công Token Replay
-            InvalidatedToken invalidatedToken = InvalidatedToken.builder()
-                    .id(jit)
-                    .expiryTime(expiryTime)
-                    .build();
-            invalidatedTokenRepository.save(invalidatedToken);
+            // Vô hiệu hóa refresh token cũ để chống tấn công Token Replay (Token Rotation)
+            if (jit != null) {
+                InvalidatedToken invalidatedToken = InvalidatedToken.builder()
+                        .id(jit)
+                        .expiryTime(expiryTime != null ? expiryTime : new Date())
+                        .build();
+                invalidatedTokenRepository.save(invalidatedToken);
+            }
 
             String username = signedJWT.getJWTClaimsSet().getSubject();
             User user = userRepository.findByUsername(username)
@@ -131,11 +154,14 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 throw new AppException(ErrorCode.USER_INACTIVE);
             }
 
-            String token = generateToken(user);
+            // Sinh cặp token mới: accessToken mới và refreshToken mới
+            String newAccessToken = generateToken(user);
+            String newRefreshToken = generateRefreshToken(user);
             Date newExpiryTime = Date.from(Instant.now().plus(validDuration, ChronoUnit.SECONDS));
 
             return AuthenticationResponse.builder()
-                    .token(token)
+                    .accessToken(newAccessToken)
+                    .refreshToken(newRefreshToken)
                     .authenticated(true)
                     .expiryTime(newExpiryTime)
                     .build();
@@ -157,6 +183,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 .claim("userId", user.getId())
                 .claim("email", user.getEmail())
                 .claim("scope", buildScope(user))
+                .claim("tokenType", "ACCESS_TOKEN")
                 .build();
 
         try {
@@ -165,8 +192,33 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             signedJWT.sign(signer);
             return signedJWT.serialize();
         } catch (Exception e) {
-            log.error("Error signing JWT token", e);
+            log.error("Error signing JWT access token", e);
             throw new RuntimeException("Could not create token", e);
+        }
+    }
+
+    @Override
+    public String generateRefreshToken(User user) {
+        JWSHeader header = new JWSHeader(JWSAlgorithm.HS256);
+
+        JWTClaimsSet jwtClaimsSet = new JWTClaimsSet.Builder()
+                .subject(user.getUsername())
+                .issuer("chatsystem.com")
+                .issueTime(new Date())
+                .expirationTime(Date.from(Instant.now().plus(refreshableDuration, ChronoUnit.SECONDS)))
+                .jwtID(UUID.randomUUID().toString())
+                .claim("userId", user.getId())
+                .claim("tokenType", "REFRESH_TOKEN")
+                .build();
+
+        try {
+            JWSSigner signer = new MACSigner(signerKey.getBytes());
+            SignedJWT signedJWT = new SignedJWT(header, jwtClaimsSet);
+            signedJWT.sign(signer);
+            return signedJWT.serialize();
+        } catch (Exception e) {
+            log.error("Error signing JWT refresh token", e);
+            throw new RuntimeException("Could not create refresh token", e);
         }
     }
 
@@ -181,15 +233,13 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 throw new AppException(ErrorCode.UNAUTHENTICATED);
             }
 
-            Date expirationTime = isRefresh
-                    ? Date.from(signedJWT.getJWTClaimsSet().getIssueTime().toInstant().plus(refreshableDuration, ChronoUnit.SECONDS))
-                    : signedJWT.getJWTClaimsSet().getExpirationTime();
-
-            if (expirationTime.before(new Date())) {
+            Date expirationTime = signedJWT.getJWTClaimsSet().getExpirationTime();
+            if (expirationTime == null || expirationTime.before(new Date())) {
                 throw new AppException(ErrorCode.UNAUTHENTICATED);
             }
 
-            if (invalidatedTokenRepository.existsById(signedJWT.getJWTClaimsSet().getJWTID())) {
+            String jti = signedJWT.getJWTClaimsSet().getJWTID();
+            if (jti != null && invalidatedTokenRepository.existsById(jti)) {
                 throw new AppException(ErrorCode.UNAUTHENTICATED);
             }
 

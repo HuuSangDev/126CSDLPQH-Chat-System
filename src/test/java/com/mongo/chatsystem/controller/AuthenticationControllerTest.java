@@ -50,7 +50,8 @@ class AuthenticationControllerTest {
                 .build();
 
         AuthenticationResponse response = AuthenticationResponse.builder()
-                .token("mock_jwt_token")
+                .accessToken("mock_access_token")
+                .refreshToken("mock_refresh_token")
                 .authenticated(true)
                 .expiryTime(new Date())
                 .build();
@@ -63,7 +64,8 @@ class AuthenticationControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(1000))
                 .andExpect(jsonPath("$.result.authenticated").value(true))
-                .andExpect(jsonPath("$.result.token").value("mock_jwt_token"));
+                .andExpect(jsonPath("$.result.accessToken").value("mock_access_token"))
+                .andExpect(jsonPath("$.result.refreshToken").value("mock_refresh_token"));
     }
 
     @Test

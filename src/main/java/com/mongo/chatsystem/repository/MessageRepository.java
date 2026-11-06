@@ -20,6 +20,12 @@ public interface MessageRepository extends MongoRepository<Message, String> {
             String conversationId, Long seq, Pageable pageable
     );
 
+    List<Message> findByConversationIdOrderBySeqDesc(String conversationId, Pageable pageable);
+
+    List<Message> findByConversationIdAndSeqLessThanOrderBySeqDesc(
+            String conversationId, Long seq, Pageable pageable
+    );
+
     List<Message> findByConversationIdAndDeletedFalseOrderByCreatedAtDesc(String conversationId, Pageable pageable);
 
     List<Message> findByConversationIdAndCreatedAtBeforeAndDeletedFalseOrderByCreatedAtDesc(

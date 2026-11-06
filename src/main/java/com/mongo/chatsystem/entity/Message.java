@@ -85,4 +85,15 @@ public class Message {
     @LastModifiedDate
     @Field("updatedAt")
     private Instant updatedAt;
+
+
+    @Field("deletedFor")
+    @Builder.Default
+    private List<String> deletedFor = new ArrayList<>();
+
+    @Field("deletedAt")
+    private Instant deletedAt;
+
+    @Field("deletedBy")
+    private String deletedBy;
 }

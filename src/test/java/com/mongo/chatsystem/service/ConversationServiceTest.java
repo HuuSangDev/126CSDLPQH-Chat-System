@@ -1,8 +1,10 @@
 package com.mongo.chatsystem.service;
 
+import com.mongo.chatsystem.dto.request.conversation.AddMembersRequest;
 import com.mongo.chatsystem.dto.request.conversation.ConversationCursor;
 import com.mongo.chatsystem.dto.request.conversation.CreateConversationRequest;
 import com.mongo.chatsystem.dto.request.conversation.UpdateGroupConversationRequest;
+import com.mongo.chatsystem.dto.response.conversation.AddMembersResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationDetailResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationListResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationResponse;
@@ -16,6 +18,7 @@ import com.mongo.chatsystem.entity.Participant;
 import com.mongo.chatsystem.entity.ParticipantRole;
 import com.mongo.chatsystem.entity.User;
 import com.mongo.chatsystem.entity.UserConversationState;
+import com.mongo.chatsystem.enums.AddMemberPolicy;
 import com.mongo.chatsystem.exception.AppException;
 import com.mongo.chatsystem.exception.ErrorCode;
 import com.mongo.chatsystem.repository.ConversationRepository;
@@ -584,5 +587,241 @@ class ConversationServiceTest {
         assertFalse(groupConv.isDeleted());
         assertTrue(stateB.isHidden());
         verify(userConversationStateRepository).save(stateB);
+    }
+
+    @Test
+    @DisplayName("addMembers - Success: OWNER adds new member userC")
+    void testAddMembers_Success_OwnerAddsNewMember() {
+        Conversation groupConv = Conversation.builder()
+                .id("conv_group_01")
+                .type(ConversationType.GROUP)
+                .addMemberPolicy(AddMemberPolicy.ADMIN_ONLY)
+                .lastSeq(5L)
+                .participants(new java.util.ArrayList<>(List.of(
+                        Participant.builder().userId("user_A_id").role(ParticipantRole.OWNER).build(),
+                        Participant.builder().userId("user_B_id").role(ParticipantRole.MEMBER).build()
+                )))
+                .build();
+
+        AddMembersRequest request = AddMembersRequest.builder()
+                .userIds(List.of("user_C_id"))
+                .build();
+
+        when(conversationRepository.findById("conv_group_01")).thenReturn(Optional.of(groupConv));
+        when(userRepository.findAllById(List.of("user_C_id"))).thenReturn(List.of(userC));
+        when(userRepository.findById("user_A_id")).thenReturn(Optional.of(userA));
+        when(userConversationStateRepository.findByUserIdAndConversationId("user_C_id", "conv_group_01"))
+                .thenReturn(Optional.empty());
+        when(messageRepository.save(any(Message.class))).thenAnswer(i -> {
+            Message m = i.getArgument(0);
+            m.setId("msg_sys_01");
+            return m;
+        });
+        when(conversationRepository.save(any(Conversation.class))).thenAnswer(i -> i.getArgument(0));
+
+        AddMembersResponse response = conversationService.addMembers("user_A_id", "conv_group_01", request);
+
+        assertNotNull(response);
+        assertEquals(1, response.getAdded().size());
+        assertEquals(0, response.getSkipped().size());
+        assertEquals("user_C_id", response.getAdded().get(0).getUserId());
+        assertEquals(3, response.getTotalMembers());
+        verify(chatWebSocketService).sendMemberAddedEvent(eq(groupConv), any());
+        verify(chatWebSocketService).sendNewMessageEvent(eq(groupConv), any());
+    }
+
+    @Test
+    @DisplayName("addMembers - Forbidden: MEMBER attempts to add when policy is ADMIN_ONLY")
+    void testAddMembers_Forbidden_WhenAdminOnlyAndMemberTriesToAdd() {
+        Conversation groupConv = Conversation.builder()
+                .id("conv_group_01")
+                .type(ConversationType.GROUP)
+                .addMemberPolicy(AddMemberPolicy.ADMIN_ONLY)
+                .participants(List.of(
+                        Participant.builder().userId("user_A_id").role(ParticipantRole.OWNER).build(),
+                        Participant.builder().userId("user_B_id").role(ParticipantRole.MEMBER).build()
+                ))
+                .build();
+
+        AddMembersRequest request = AddMembersRequest.builder()
+                .userIds(List.of("user_C_id"))
+                .build();
+
+        when(conversationRepository.findById("conv_group_01")).thenReturn(Optional.of(groupConv));
+
+        AppException ex = assertThrows(AppException.class, () ->
+                conversationService.addMembers("user_B_id", "conv_group_01", request)
+        );
+        assertEquals(ErrorCode.FORBIDDEN_OPERATION, ex.getErrorCode());
+    }
+
+    @Test
+    @DisplayName("addMembers - Success: MEMBER adds member when policy is ALL_MEMBERS")
+    void testAddMembers_Success_WhenAllMembersPolicy() {
+        Conversation groupConv = Conversation.builder()
+                .id("conv_group_01")
+                .type(ConversationType.GROUP)
+                .addMemberPolicy(AddMemberPolicy.ALL_MEMBERS)
+                .lastSeq(1L)
+                .participants(new java.util.ArrayList<>(List.of(
+                        Participant.builder().userId("user_A_id").role(ParticipantRole.OWNER).build(),
+                        Participant.builder().userId("user_B_id").role(ParticipantRole.MEMBER).build()
+                )))
+                .build();
+
+        AddMembersRequest request = AddMembersRequest.builder()
+                .userIds(List.of("user_C_id"))
+                .build();
+
+        when(conversationRepository.findById("conv_group_01")).thenReturn(Optional.of(groupConv));
+        when(userRepository.findAllById(List.of("user_C_id"))).thenReturn(List.of(userC));
+        when(userRepository.findById("user_B_id")).thenReturn(Optional.of(userB));
+        when(userConversationStateRepository.findByUserIdAndConversationId("user_C_id", "conv_group_01"))
+                .thenReturn(Optional.empty());
+        when(messageRepository.save(any(Message.class))).thenAnswer(i -> {
+            Message m = i.getArgument(0);
+            m.setId("msg_sys_02");
+            return m;
+        });
+        when(conversationRepository.save(any(Conversation.class))).thenAnswer(i -> i.getArgument(0));
+
+        AddMembersResponse response = conversationService.addMembers("user_B_id", "conv_group_01", request);
+
+        assertNotNull(response);
+        assertEquals(1, response.getAdded().size());
+        assertEquals("user_C_id", response.getAdded().get(0).getUserId());
+    }
+
+    @Test
+    @DisplayName("addMembers - 409 Conflict: Single user is already an active member")
+    void testAddMembers_ThrowsAlreadyMember_WhenSingleUserAlreadyActive() {
+        Conversation groupConv = Conversation.builder()
+                .id("conv_group_01")
+                .type(ConversationType.GROUP)
+                .participants(List.of(
+                        Participant.builder().userId("user_A_id").role(ParticipantRole.OWNER).build(),
+                        Participant.builder().userId("user_B_id").role(ParticipantRole.MEMBER).build()
+                ))
+                .build();
+
+        AddMembersRequest request = AddMembersRequest.builder()
+                .userIds(List.of("user_B_id"))
+                .build();
+
+        when(conversationRepository.findById("conv_group_01")).thenReturn(Optional.of(groupConv));
+
+        AppException ex = assertThrows(AppException.class, () ->
+                conversationService.addMembers("user_A_id", "conv_group_01", request)
+        );
+        assertEquals(ErrorCode.ALREADY_MEMBER, ex.getErrorCode());
+    }
+
+    @Test
+    @DisplayName("addMembers - Re-join: User previously left (leftAt != null) is re-added")
+    void testAddMembers_RejoinsLeftMember() {
+        Participant leftParticipant = Participant.builder()
+                .userId("user_C_id")
+                .role(ParticipantRole.MEMBER)
+                .leftAt(Instant.now().minusSeconds(3600))
+                .build();
+
+        Conversation groupConv = Conversation.builder()
+                .id("conv_group_01")
+                .type(ConversationType.GROUP)
+                .addMemberPolicy(AddMemberPolicy.ADMIN_ONLY)
+                .lastSeq(10L)
+                .participants(new java.util.ArrayList<>(List.of(
+                        Participant.builder().userId("user_A_id").role(ParticipantRole.OWNER).build(),
+                        leftParticipant
+                )))
+                .build();
+
+        AddMembersRequest request = AddMembersRequest.builder()
+                .userIds(List.of("user_C_id"))
+                .build();
+
+        when(conversationRepository.findById("conv_group_01")).thenReturn(Optional.of(groupConv));
+        when(userRepository.findAllById(List.of("user_C_id"))).thenReturn(List.of(userC));
+        when(userRepository.findById("user_A_id")).thenReturn(Optional.of(userA));
+        when(userConversationStateRepository.findByUserIdAndConversationId("user_C_id", "conv_group_01"))
+                .thenReturn(Optional.of(UserConversationState.builder().userId("user_C_id").conversationId("conv_group_01").hidden(true).build()));
+        when(messageRepository.save(any(Message.class))).thenAnswer(i -> {
+            Message m = i.getArgument(0);
+            m.setId("msg_sys_03");
+            return m;
+        });
+        when(conversationRepository.save(any(Conversation.class))).thenAnswer(i -> i.getArgument(0));
+
+        AddMembersResponse response = conversationService.addMembers("user_A_id", "conv_group_01", request);
+
+        assertNotNull(response);
+        assertEquals(1, response.getAdded().size());
+        assertNull(leftParticipant.getLeftAt(), "leftAt must be reset to null when re-added");
+        assertEquals(2, response.getTotalMembers());
+    }
+
+    @Test
+    @DisplayName("addMembers - Batch: Returns added and skipped members")
+    void testAddMembers_Batch_ReturnsAddedAndSkipped() {
+        Conversation groupConv = Conversation.builder()
+                .id("conv_group_01")
+                .type(ConversationType.GROUP)
+                .addMemberPolicy(AddMemberPolicy.ADMIN_ONLY)
+                .lastSeq(2L)
+                .participants(new java.util.ArrayList<>(List.of(
+                        Participant.builder().userId("user_A_id").role(ParticipantRole.OWNER).build(),
+                        Participant.builder().userId("user_B_id").role(ParticipantRole.MEMBER).build()
+                )))
+                .build();
+
+        AddMembersRequest request = AddMembersRequest.builder()
+                .userIds(List.of("user_B_id", "user_C_id"))
+                .build();
+
+        when(conversationRepository.findById("conv_group_01")).thenReturn(Optional.of(groupConv));
+        when(userRepository.findAllById(List.of("user_C_id"))).thenReturn(List.of(userC));
+        when(userRepository.findById("user_A_id")).thenReturn(Optional.of(userA));
+        when(userConversationStateRepository.findByUserIdAndConversationId("user_C_id", "conv_group_01"))
+                .thenReturn(Optional.empty());
+        when(messageRepository.save(any(Message.class))).thenAnswer(i -> {
+            Message m = i.getArgument(0);
+            m.setId("msg_sys_04");
+            return m;
+        });
+        when(conversationRepository.save(any(Conversation.class))).thenAnswer(i -> i.getArgument(0));
+
+        AddMembersResponse response = conversationService.addMembers("user_A_id", "conv_group_01", request);
+
+        assertNotNull(response);
+        assertEquals(1, response.getAdded().size());
+        assertEquals("user_C_id", response.getAdded().get(0).getUserId());
+        assertEquals(1, response.getSkipped().size());
+        assertEquals("user_B_id", response.getSkipped().get(0).getUserId());
+        assertEquals("ALREADY_MEMBER", response.getSkipped().get(0).getReason());
+        assertEquals(3, response.getTotalMembers());
+    }
+
+    @Test
+    @DisplayName("addMembers - Error: Operation rejected on DIRECT conversation")
+    void testAddMembers_ThrowsNotAGroup_WhenDirect() {
+        Conversation directConv = Conversation.builder()
+                .id("conv_direct_01")
+                .type(ConversationType.DIRECT)
+                .participants(List.of(
+                        Participant.builder().userId("user_A_id").role(ParticipantRole.MEMBER).build(),
+                        Participant.builder().userId("user_B_id").role(ParticipantRole.MEMBER).build()
+                ))
+                .build();
+
+        AddMembersRequest request = AddMembersRequest.builder()
+                .userIds(List.of("user_C_id"))
+                .build();
+
+        when(conversationRepository.findById("conv_direct_01")).thenReturn(Optional.of(directConv));
+
+        AppException ex = assertThrows(AppException.class, () ->
+                conversationService.addMembers("user_A_id", "conv_direct_01", request)
+        );
+        assertEquals(ErrorCode.NOT_A_GROUP, ex.getErrorCode());
     }
 }
