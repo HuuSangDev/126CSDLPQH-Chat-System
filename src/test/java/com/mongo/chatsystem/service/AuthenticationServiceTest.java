@@ -77,6 +77,8 @@ class AuthenticationServiceTest {
 
         assertNotNull(response);
         assertTrue(response.isAuthenticated());
+        assertNotNull(response.getAccessToken());
+        assertNotNull(response.getRefreshToken());
         assertNotNull(response.getToken());
         assertNotNull(response.getExpiryTime());
     }

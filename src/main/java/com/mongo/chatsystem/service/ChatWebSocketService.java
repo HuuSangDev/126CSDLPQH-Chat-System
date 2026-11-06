@@ -15,5 +15,10 @@ public interface ChatWebSocketService {
      * Destination: /user/{userId}/queue/conversations (phía client subscribe: /user/queue/conversations)
      */
     void sendConversationEvent(Conversation conversation, Object conversationEvent);
+
+    /**
+     * Bắn event member.added tới topic và user queues của nhóm.
+     */
+    void sendMemberAddedEvent(Conversation conversation, Object memberAddedPayload);
 }
 

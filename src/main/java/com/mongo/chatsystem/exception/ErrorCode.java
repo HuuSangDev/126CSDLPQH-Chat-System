@@ -24,7 +24,19 @@ public enum ErrorCode {
     FORBIDDEN_OPERATION(1015, "Only OWNER or ADMIN can perform this action", HttpStatus.FORBIDDEN),
     EMPTY_UPDATE_REQUEST(1016, "At least one field must be provided for update", HttpStatus.BAD_REQUEST),
     GROUP_NAME_INVALID(1017, "Group name must be between 1 and 100 characters", HttpStatus.BAD_REQUEST),
-    INVALID_CURSOR(1018, "Invalid pagination cursor", HttpStatus.BAD_REQUEST);
+    INVALID_CURSOR(1018, "Invalid pagination cursor", HttpStatus.BAD_REQUEST),
+
+
+    MESSAGE_NOT_FOUND(1019, "Message not found", HttpStatus.NOT_FOUND),
+    EDIT_WINDOW_EXPIRED(1020, "Message edit window has expired", HttpStatus.UNPROCESSABLE_ENTITY),
+    CANNOT_EDIT_NON_TEXT_MESSAGE(1021, "Only TEXT messages can be edited", HttpStatus.BAD_REQUEST),
+    CANNOT_EDIT_DELETED_MESSAGE(1022, "Deleted message cannot be edited", HttpStatus.BAD_REQUEST),
+
+
+    RECALL_WINDOW_EXPIRED(1023, "Message recall window has expired", HttpStatus.UNPROCESSABLE_ENTITY),
+    ALREADY_MEMBER(1024, "User is already an active member of this group", HttpStatus.CONFLICT),
+    MEMBER_LIMIT_EXCEEDED(1025, "Group member limit exceeded", HttpStatus.BAD_REQUEST),
+    NOT_A_GROUP(1026, "Operation is only supported for GROUP conversations", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

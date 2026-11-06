@@ -26,6 +26,8 @@ public record MessageResponse(
 
         boolean deleted,
 
-        Instant createdAt
+        Instant createdAt,
+
+        Instant updatedAt
 ) {
 }

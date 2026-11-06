@@ -1,6 +1,8 @@
 package com.mongo.chatsystem.service.impl;
 
 import com.mongo.chatsystem.dto.request.message.SendMessageRequest;
+import com.mongo.chatsystem.dto.request.message.UpdateMessageRequest;
+import com.mongo.chatsystem.dto.response.message.DeleteMessageResponse;
 import com.mongo.chatsystem.dto.response.message.MessageListResponse;
 import com.mongo.chatsystem.dto.response.message.MessageResponse;
 import com.mongo.chatsystem.entity.*;
@@ -12,16 +14,20 @@ import com.mongo.chatsystem.repository.MessageRepository;
 import com.mongo.chatsystem.repository.UserConversationStateRepository;
 import com.mongo.chatsystem.service.ChatWebSocketService;
 import com.mongo.chatsystem.service.MessageService;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.util.StringUtils;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import lombok.experimental.NonFinal;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -36,6 +42,14 @@ public class MessageServiceImpl implements MessageService {
     UserConversationStateRepository userConversationStateRepository;
     MessageMapper messageMapper;
     ChatWebSocketService chatWebSocketService;
+
+    @NonFinal
+    @Value("${chat.message.edit-window-minutes:15}")
+    long editWindowMinutes = 15;
+
+    @NonFinal
+    @Value("${chat.message.recall-window-minutes:60}")
+    long recallWindowMinutes = 60;
 
     @Override
     @Transactional
@@ -133,19 +147,20 @@ public class MessageServiceImpl implements MessageService {
             try {
                 long cursorSeq = Long.parseLong(nextCursor.trim());
                 rawMessages = messageRepository
-                        .findByConversationIdAndSeqLessThanAndDeletedFalseOrderBySeqDesc(conversationId, cursorSeq, pageRequest);
+                        .findByConversationIdAndSeqLessThanOrderBySeqDesc(conversationId, cursorSeq, pageRequest);
             } catch (NumberFormatException e) {
                 throw new AppException(ErrorCode.INVALID_CURSOR);
             }
         } else {
             rawMessages = messageRepository
-                    .findByConversationIdAndDeletedFalseOrderBySeqDesc(conversationId, pageRequest);
+                    .findByConversationIdOrderBySeqDesc(conversationId, pageRequest);
         }
-
+                            
         boolean hasNext = rawMessages.size() > safeLimit;
         List<Message> messages = hasNext ? rawMessages.subList(0, safeLimit) : rawMessages;
 
         List<MessageResponse> items = messages.stream()
+                .filter(msg -> msg.getDeletedFor() == null || !msg.getDeletedFor().contains(currentUserId))
                 .map(messageMapper::toMessageResponse)
                 .toList();
 
@@ -160,6 +175,139 @@ public class MessageServiceImpl implements MessageService {
         return new MessageListResponse(items, calculatedNextCursor, hasNext);
 
     }
+
+    @Override
+    @Transactional
+    public MessageResponse updateMessage(String currentUserId,
+                                         String messageId,
+                                         UpdateMessageRequest request) {
+
+        Message message= messageRepository
+                .findById(messageId).orElseThrow(()
+                        -> new AppException(ErrorCode.MESSAGE_NOT_FOUND));
+
+        if(!message.getSenderId().equals(currentUserId))
+            throw new AppException(ErrorCode.FORBIDDEN_OPERATION);
+
+        if (message.getType() != MessageType.TEXT)
+            throw new AppException(ErrorCode.CANNOT_EDIT_NON_TEXT_MESSAGE);
+
+
+        if (message.isDeleted())
+            throw new AppException(ErrorCode.CANNOT_EDIT_DELETED_MESSAGE);
+
+        Instant cutoffTime= message.getCreatedAt()
+                .plus(editWindowMinutes, ChronoUnit.MINUTES);
+
+        if (Instant.now().isAfter(cutoffTime))
+        {
+            log.warn("User [{}] cố gắng sửa tin nhắn [{}] đã hết hạn sửa (quá {} phút)",
+                    currentUserId, messageId, editWindowMinutes);
+            throw new AppException(ErrorCode.EDIT_WINDOW_EXPIRED);
+        }
+
+        Instant now = Instant.now();
+        String newContent = request.content().trim();
+
+        message.setContent(newContent);
+        message.setEdited(true);
+        message.setUpdatedAt(now);
+
+        Message updateMessage= messageRepository.save(message);
+
+        Conversation conversation = conversationRepository.findById(message.getConversationId())
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+        if (conversation.getLastMessage() != null && message.getId().equals(conversation.getLastMessage().getMessageId())) {
+            conversation.getLastMessage().setContentPreview(truncateContentPreview(newContent));
+            conversation.setUpdatedAt(now);
+            conversationRepository.save(conversation);
+        }
+
+        MessageResponse messageResponse= messageMapper.toMessageResponse(updateMessage);
+
+        chatWebSocketService.sendNewMessageEvent(conversation, messageResponse);
+
+        return messageResponse;
+
+    }
+
+    @Override
+    public DeleteMessageResponse deleteMessage(String currentUserId,
+                                               String messageId,
+                                               String scope) {
+
+        Message message=messageRepository.findById(messageId)
+                .orElseThrow(() -> new AppException(ErrorCode.MESSAGE_NOT_FOUND));
+
+        Conversation conversation= conversationRepository.findById(message.getConversationId())
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+
+        Participant currentParticipant=conversation.getParticipants().stream()
+                .filter(p -> p.getUserId().equals(currentUserId))
+                .findFirst()
+                .orElseThrow(() -> new AppException(ErrorCode.UNAUTHORIZED));
+
+
+        Instant now = Instant.now();
+        String safeScope = (scope != null && scope.equalsIgnoreCase("all")) ? "all" : "me";
+
+        if ("me".equals(safeScope)) {
+            if (message.getDeletedFor() == null) {
+                message.setDeletedFor(new java.util.ArrayList<>());
+            }
+            if (!message.getDeletedFor().contains(currentUserId)) {
+                message.getDeletedFor().add(currentUserId);
+                messageRepository.save(message);
+                log.info("User [{}] đã ẩn tin nhắn [{}] phía mình", currentUserId, messageId);
+            }
+            return new DeleteMessageResponse(messageId, conversation.getId(), "me", false, null);
+        }
+
+
+        boolean isSender = message.getSenderId().equals(currentUserId);
+        boolean isGroupAdminOrOwner=conversation.getType() == ConversationType.GROUP
+                && (currentParticipant.getRole() == ParticipantRole.ADMIN || currentParticipant.getRole() == ParticipantRole.OWNER);
+
+
+        if (!isSender && !isGroupAdminOrOwner)
+            throw new AppException(ErrorCode.FORBIDDEN_OPERATION);
+
+        if (isSender && !isGroupAdminOrOwner)
+        {
+            Instant cutoffTime= message.getCreatedAt().plus(recallWindowMinutes,ChronoUnit.MINUTES);
+
+            if (now.isAfter(cutoffTime))
+            {
+                log.warn("User [{}] cố gắng thu hồi tin nhắn [{}] đã quá thời hạn ({} phút)",
+                        currentUserId, messageId, recallWindowMinutes);
+                throw new AppException(ErrorCode.RECALL_WINDOW_EXPIRED);
+            }
+        }
+
+        message.setDeleted(true);
+        message.setDeletedAt(now);
+        message.setDeletedBy(currentUserId);
+        message.setContent("Tin nhắn đã bị thu hồi");
+
+        message.setAttachments(Collections.emptyList());
+
+        message.setUpdatedAt(now);
+        Message savedMessage = messageRepository.save(message);
+
+
+        if (conversation.getLastMessage() != null && messageId.equals(conversation.getLastMessage().getMessageId())) {
+            conversation.getLastMessage().setContentPreview("Tin nhắn đã bị thu hồi");
+            conversation.setUpdatedAt(now);
+            conversationRepository.save(conversation);
+        }
+        MessageResponse socketPayload = messageMapper.toMessageResponse(savedMessage);
+        chatWebSocketService.sendNewMessageEvent(conversation, socketPayload);
+
+        log.info("Tin nhắn [{}] đã được thu hồi cho mọi người bởi user [{}]", messageId, currentUserId);
+        return new DeleteMessageResponse(messageId, conversation.getId(), "all", true, now);
+
+    }
+
 
     private void updateParticipantsStates(Conversation conversation, String senderId, long newSeq, Instant now) {
         List<UserConversationState> states = userConversationStateRepository.findByConversationId(conversation.getId());

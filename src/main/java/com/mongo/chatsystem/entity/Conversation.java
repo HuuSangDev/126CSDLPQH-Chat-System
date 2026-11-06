@@ -55,6 +55,14 @@ public class Conversation {
     @Builder.Default
     private List<Participant> participants = new ArrayList<>();
 
+    @Builder.Default
+    @Field("addMemberPolicy")
+    private com.mongo.chatsystem.enums.AddMemberPolicy addMemberPolicy = com.mongo.chatsystem.enums.AddMemberPolicy.ADMIN_ONLY;
+
+    public com.mongo.chatsystem.enums.AddMemberPolicy getAddMemberPolicy() {
+        return addMemberPolicy != null ? addMemberPolicy : com.mongo.chatsystem.enums.AddMemberPolicy.ADMIN_ONLY;
+    }
+
     @Field("lastMessage")
     private LastMessage lastMessage;
 

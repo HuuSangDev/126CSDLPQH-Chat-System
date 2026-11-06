@@ -2,8 +2,10 @@ package com.mongo.chatsystem.controller;
 
 import com.mongo.chatsystem.configuration.SecurityUserProvider;
 import com.mongo.chatsystem.configuration.UserPrincipal;
+import com.mongo.chatsystem.dto.request.conversation.AddMembersRequest;
 import com.mongo.chatsystem.dto.request.conversation.CreateConversationRequest;
 import com.mongo.chatsystem.dto.request.conversation.UpdateGroupConversationRequest;
+import com.mongo.chatsystem.dto.response.conversation.AddMembersResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationDetailResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationListResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationResponse;
@@ -199,5 +201,37 @@ class ConversationControllerTest {
                 .andExpect(jsonPath("$.result.conversationId").value("conv_001"))
                 .andExpect(jsonPath("$.result.action").value("HIDDEN"))
                 .andExpect(jsonPath("$.result.hidden").value(true));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/conversations/{id}/members - Add members successfully")
+    void testAddMembersSuccess() throws Exception {
+        AddMembersResponse response = AddMembersResponse.builder()
+                .added(List.of(
+                        ParticipantResponse.builder().userId("user_C_id").role(ParticipantRole.MEMBER).build()
+                ))
+                .skipped(Collections.emptyList())
+                .totalMembers(3)
+                .build();
+
+        when(conversationService.addMembers(eq("user_A_id"), eq("conv_group_01"), any(AddMembersRequest.class)))
+                .thenReturn(response);
+
+        mockMvc.perform(post("/api/v1/conversations/conv_group_01/members")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userIds\": [\"user_C_id\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(1000))
+                .andExpect(jsonPath("$.result.totalMembers").value(3))
+                .andExpect(jsonPath("$.result.added[0].userId").value("user_C_id"));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/conversations/{id}/members - Empty userIds validation error")
+    void testAddMembersEmptyValidation() throws Exception {
+        mockMvc.perform(post("/api/v1/conversations/conv_group_01/members")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userIds\": []}"))
+                .andExpect(status().isBadRequest());
     }
 }

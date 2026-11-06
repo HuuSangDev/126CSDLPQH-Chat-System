@@ -38,3 +38,9 @@ jwt:
   signer-key: ${JWT_SIGNER_KEY}
   valid-duration: ${JWT_VALID_DURATION:3600} # 1 giờ (seconds)
   refreshable-duration: ${JWT_REFRESHABLE_DURATION:604800} # 7 ngày (seconds)
+
+
+chat:
+  message:
+    edit-window-minutes: 15
+    recall-window-minutes: 60
