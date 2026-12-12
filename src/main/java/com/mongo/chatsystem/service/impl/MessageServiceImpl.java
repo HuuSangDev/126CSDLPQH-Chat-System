@@ -1,10 +1,16 @@
 package com.mongo.chatsystem.service.impl;
 
+import com.mongo.chatsystem.dto.request.message.ForwardMessageRequest;
 import com.mongo.chatsystem.dto.request.message.SendMessageRequest;
+import com.mongo.chatsystem.dto.request.message.ToggleReactionRequest;
 import com.mongo.chatsystem.dto.request.message.UpdateMessageRequest;
 import com.mongo.chatsystem.dto.response.message.DeleteMessageResponse;
+import com.mongo.chatsystem.dto.response.message.ForwardMessageResponse;
+import com.mongo.chatsystem.dto.response.message.ForwardMessageResultItem;
 import com.mongo.chatsystem.dto.response.message.MessageListResponse;
 import com.mongo.chatsystem.dto.response.message.MessageResponse;
+import com.mongo.chatsystem.dto.response.message.ReactionResponse;
+import com.mongo.chatsystem.dto.response.message.ReactionUpdatedEventPayload;
 import com.mongo.chatsystem.entity.*;
 import com.mongo.chatsystem.exception.AppException;
 import com.mongo.chatsystem.exception.ErrorCode;
@@ -27,9 +33,15 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -42,6 +54,8 @@ public class MessageServiceImpl implements MessageService {
     UserConversationStateRepository userConversationStateRepository;
     MessageMapper messageMapper;
     ChatWebSocketService chatWebSocketService;
+
+    public static final int MAX_FORWARD_CONVERSATIONS = 5;
 
     @NonFinal
     @Value("${chat.message.edit-window-minutes:15}")
@@ -56,8 +70,7 @@ public class MessageServiceImpl implements MessageService {
     public MessageResponse sendMessage(String currentUserId,
                                        String conversationId,
                                        SendMessageRequest request) {
-
-        Conversation conversation= conversationRepository
+        Conversation conversation = conversationRepository
                 .findById(conversationId)
                 .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
 
@@ -66,7 +79,7 @@ public class MessageServiceImpl implements MessageService {
         }
 
         boolean isParticipant = conversation.getParticipants().stream()
-                .anyMatch(p -> p.getUserId().equals(currentUserId));
+                .anyMatch(p -> p.getUserId().equals(currentUserId) && p.getLeftAt() == null);
         if (!isParticipant) {
             throw new AppException(ErrorCode.UNAUTHORIZED);
         }
@@ -80,24 +93,79 @@ public class MessageServiceImpl implements MessageService {
             log.info("Phát hiện client retry tin nhắn trùng lặp với clientMsgId: {}", request.clientMsgId());
             return messageMapper.toMessageResponse(existingMessage.get());
         }
+
+        return persistAndDispatchMessage(
+                conversation,
+                currentUserId,
+                request.clientMsgId(),
+                request.type(),
+                request.content() != null ? request.content().trim() : null,
+                null,
+                request.replyTo(),
+                null
+        );
+    }
+
+    private MessageResponse dispatchMessage(
+            String currentUserId,
+            String conversationId,
+            String clientMsgId,
+            MessageType type,
+            String content,
+            List<Attachment> attachments,
+            String replyTo,
+            ForwardedFrom forwardedFrom
+    ) {
+        Conversation conversation = conversationRepository
+                .findById(conversationId)
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+
+        if (conversation.isDeleted()) {
+            throw new AppException(ErrorCode.CONVERSATION_NOT_FOUND);
+        }
+
+        boolean isParticipant = conversation.getParticipants().stream()
+                .anyMatch(p -> p.getUserId().equals(currentUserId) && p.getLeftAt() == null);
+        if (!isParticipant) {
+            throw new AppException(ErrorCode.UNAUTHORIZED);
+        }
+
+        return persistAndDispatchMessage(
+                conversation, currentUserId, clientMsgId, type, content, attachments, replyTo, forwardedFrom
+        );
+    }
+
+    private MessageResponse persistAndDispatchMessage(
+            Conversation conversation,
+            String currentUserId,
+            String clientMsgId,
+            MessageType type,
+            String content,
+            List<Attachment> attachments,
+            String replyTo,
+            ForwardedFrom forwardedFrom
+    ) {
+        String conversationId = conversation.getId();
+
         Instant now = Instant.now();
         long newSeq = (conversation.getLastSeq() != null ? conversation.getLastSeq() : 0L) + 1;
 
         Message message = Message.builder()
                 .conversationId(conversationId)
                 .senderId(currentUserId)
-                .clientMsgId(request.clientMsgId())
+                .clientMsgId(clientMsgId)
                 .seq(newSeq)
-                .type(request.type())
-                .content(request.content() != null ? request.content().trim() : null)
-                .replyTo(request.replyTo())
+                .type(type)
+                .content(content)
+                .attachments(attachments != null ? List.copyOf(attachments) : Collections.emptyList())
+                .replyTo(replyTo)
+                .forwardedFrom(forwardedFrom)
                 .edited(false)
                 .deleted(false)
                 .createdAt(now)
                 .updatedAt(now)
                 .build();
         Message savedMessage = messageRepository.save(message);
-
 
         conversation.setLastSeq(newSeq);
         conversation.setLastMessageAt(now);
@@ -112,10 +180,8 @@ public class MessageServiceImpl implements MessageService {
         conversationRepository.save(conversation);
 
         updateParticipantsStates(conversation, currentUserId, newSeq, now);
-        // 9. Bắn Event Real-time qua WebSocket tới toàn bộ thành viên
-        MessageResponse response = messageMapper.toMessageResponse(savedMessage);
+        MessageResponse response = toMessageResponseForUser(savedMessage, currentUserId, 0L);
         chatWebSocketService.sendNewMessageEvent(conversation, response);
-
 
         return response;
     }
@@ -132,11 +198,11 @@ public class MessageServiceImpl implements MessageService {
             throw new AppException(ErrorCode.CONVERSATION_NOT_FOUND);
         }
         // 2. Kiểm tra user có phải là thành viên trong phòng chat hay không
-        boolean isParticipant = conversation.getParticipants().stream()
-                .anyMatch(p -> p.getUserId().equals(currentUserId));
-        if (!isParticipant) {
-            throw new AppException(ErrorCode.UNAUTHORIZED);
-        }
+        com.mongo.chatsystem.entity.Participant participant = conversation.getParticipants().stream()
+                .filter(p -> p.getUserId().equals(currentUserId))
+                .findFirst()
+                .orElseThrow(() -> new AppException(ErrorCode.UNAUTHORIZED));
+        Instant leftAt = participant.getLeftAt();
 
         int safeLimit = (limit <= 0 || limit > 50) ? 20 : limit;
 
@@ -159,9 +225,11 @@ public class MessageServiceImpl implements MessageService {
         boolean hasNext = rawMessages.size() > safeLimit;
         List<Message> messages = hasNext ? rawMessages.subList(0, safeLimit) : rawMessages;
 
+        Map<String, Long> replyCounts = buildReplyCountMap(messages);
         List<MessageResponse> items = messages.stream()
+                .filter(msg -> leftAt == null || msg.getCreatedAt() == null || !msg.getCreatedAt().isAfter(leftAt))
                 .filter(msg -> msg.getDeletedFor() == null || !msg.getDeletedFor().contains(currentUserId))
-                .map(messageMapper::toMessageResponse)
+                .map(msg -> toMessageResponseForUser(msg, currentUserId, replyCounts.getOrDefault(msg.getId(), 0L)))
                 .toList();
 
         String calculatedNextCursor = null;
@@ -174,6 +242,178 @@ public class MessageServiceImpl implements MessageService {
 
         return new MessageListResponse(items, calculatedNextCursor, hasNext);
 
+    }
+
+    @Override
+    public MessageResponse getMessageById(String currentUserId, String messageId) {
+        Message message = messageRepository.findById(messageId)
+                .orElseThrow(() -> new AppException(ErrorCode.MESSAGE_NOT_FOUND));
+
+        if (message.isDeleted() || (message.getDeletedFor() != null && message.getDeletedFor().contains(currentUserId))) {
+            throw new AppException(ErrorCode.MESSAGE_NOT_FOUND);
+        }
+
+        Conversation conversation = conversationRepository.findById(message.getConversationId())
+                .orElseThrow(() -> new AppException(ErrorCode.MESSAGE_NOT_FOUND));
+
+        if (conversation.isDeleted()) {
+            throw new AppException(ErrorCode.MESSAGE_NOT_FOUND);
+        }
+
+        com.mongo.chatsystem.entity.Participant participant = conversation.getParticipants().stream()
+                .filter(p -> p.getUserId().equals(currentUserId))
+                .findFirst()
+                .orElseThrow(() -> new AppException(ErrorCode.MESSAGE_NOT_FOUND));
+
+        if (participant.getLeftAt() != null
+                && message.getCreatedAt() != null
+                && message.getCreatedAt().isAfter(participant.getLeftAt())) {
+            throw new AppException(ErrorCode.MESSAGE_NOT_FOUND);
+        }
+
+        long replyCount = messageRepository.countByReplyToAndDeletedFalse(messageId);
+        return toMessageResponseForUser(message, currentUserId, replyCount);
+    }
+
+    @Override
+    public ForwardMessageResponse forwardMessage(String currentUserId,
+                                                 String messageId,
+                                                 ForwardMessageRequest request) {
+        if (request == null || request.conversationIds() == null || request.conversationIds().isEmpty()) {
+            throw new AppException(ErrorCode.INVALID_REQUEST);
+        }
+
+        Set<String> uniqueTargets = request.conversationIds().stream()
+                .filter(StringUtils::hasText)
+                .map(String::trim)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+
+        if (uniqueTargets.isEmpty()) {
+            throw new AppException(ErrorCode.INVALID_REQUEST);
+        }
+        if (uniqueTargets.size() > MAX_FORWARD_CONVERSATIONS) {
+            throw new AppException(ErrorCode.FORWARD_LIMIT_EXCEEDED);
+        }
+
+        Message sourceMessage = messageRepository.findById(messageId)
+                .orElseThrow(() -> new AppException(ErrorCode.MESSAGE_NOT_FOUND));
+
+        if (sourceMessage.isDeleted()
+                || (sourceMessage.getDeletedFor() != null && sourceMessage.getDeletedFor().contains(currentUserId))) {
+            throw new AppException(ErrorCode.CANNOT_FORWARD_DELETED_MESSAGE);
+        }
+
+        Conversation sourceConversation = conversationRepository.findById(sourceMessage.getConversationId())
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+        if (sourceConversation.isDeleted()) {
+            throw new AppException(ErrorCode.CONVERSATION_NOT_FOUND);
+        }
+
+        Participant sourceParticipant = sourceConversation.getParticipants().stream()
+                .filter(p -> p.getUserId().equals(currentUserId))
+                .findFirst()
+                .orElseThrow(() -> new AppException(ErrorCode.UNAUTHORIZED));
+
+        if (sourceParticipant.getLeftAt() != null
+                && sourceMessage.getCreatedAt() != null
+                && sourceMessage.getCreatedAt().isAfter(sourceParticipant.getLeftAt())) {
+            throw new AppException(ErrorCode.UNAUTHORIZED);
+        }
+
+        ForwardedFrom forwardedFrom = ForwardedFrom.builder()
+                .messageId(sourceMessage.getId())
+                .senderId(sourceMessage.getSenderId())
+                .conversationId(sourceMessage.getConversationId())
+                .build();
+
+        List<ForwardMessageResultItem> results = new ArrayList<>();
+        int successCount = 0;
+        int failureCount = 0;
+
+        for (String targetConvId : uniqueTargets) {
+            try {
+                MessageResponse sent = dispatchMessage(
+                        currentUserId,
+                        targetConvId,
+                        "fwd_" + UUID.randomUUID(),
+                        sourceMessage.getType(),
+                        sourceMessage.getContent(),
+                        sourceMessage.getAttachments(),
+                        null,
+                        forwardedFrom
+                );
+                results.add(new ForwardMessageResultItem(targetConvId, true, sent, null));
+                successCount++;
+            } catch (Exception ex) {
+                results.add(new ForwardMessageResultItem(targetConvId, false, null, ex.getMessage()));
+                failureCount++;
+            }
+        }
+
+        return new ForwardMessageResponse(
+                sourceMessage.getId(),
+                uniqueTargets.size(),
+                successCount,
+                failureCount,
+                results
+        );
+    }
+
+    @Override
+    public MessageListResponse getReplies(String currentUserId,
+                                          String messageId,
+                                          String cursor,
+                                          int limit) {
+        Message parentMessage = messageRepository.findById(messageId)
+                .orElseThrow(() -> new AppException(ErrorCode.MESSAGE_NOT_FOUND));
+
+        Conversation conversation = conversationRepository.findById(parentMessage.getConversationId())
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+        if (conversation.isDeleted()) {
+            throw new AppException(ErrorCode.CONVERSATION_NOT_FOUND);
+        }
+
+        Participant participant = conversation.getParticipants().stream()
+                .filter(p -> p.getUserId().equals(currentUserId))
+                .findFirst()
+                .orElseThrow(() -> new AppException(ErrorCode.UNAUTHORIZED));
+        Instant leftAt = participant.getLeftAt();
+
+        int safeLimit = (limit <= 0 || limit > 50) ? 20 : limit;
+        PageRequest pageRequest = PageRequest.of(0, safeLimit + 1);
+
+        List<Message> rawReplies;
+        if (StringUtils.hasText(cursor)) {
+            try {
+                long cursorSeq = Long.parseLong(cursor.trim());
+                rawReplies = messageRepository
+                        .findByReplyToAndSeqGreaterThanAndDeletedFalseOrderBySeqAsc(messageId, cursorSeq, pageRequest);
+            } catch (NumberFormatException e) {
+                throw new AppException(ErrorCode.INVALID_CURSOR);
+            }
+        } else {
+            rawReplies = messageRepository
+                    .findByReplyToAndDeletedFalseOrderBySeqAsc(messageId, pageRequest);
+        }
+
+        boolean hasNext = rawReplies.size() > safeLimit;
+        List<Message> replies = hasNext ? rawReplies.subList(0, safeLimit) : rawReplies;
+
+        List<MessageResponse> items = replies.stream()
+                .filter(msg -> leftAt == null || msg.getCreatedAt() == null || !msg.getCreatedAt().isAfter(leftAt))
+                .filter(msg -> msg.getDeletedFor() == null || !msg.getDeletedFor().contains(currentUserId))
+                .map(msg -> toMessageResponseForUser(msg, currentUserId, 0L))
+                .toList();
+
+        String nextCursor = null;
+        if (hasNext && !replies.isEmpty()) {
+            Message lastReply = replies.get(replies.size() - 1);
+            if (lastReply.getSeq() != null) {
+                nextCursor = String.valueOf(lastReply.getSeq());
+            }
+        }
+
+        return new MessageListResponse(items, nextCursor, hasNext);
     }
 
     @Override
@@ -308,6 +548,166 @@ public class MessageServiceImpl implements MessageService {
 
     }
 
+    @Override
+    @Transactional
+    public MessageResponse toggleReaction(String currentUserId,
+                                          String conversationId,
+                                          String messageId,
+                                          ToggleReactionRequest request) {
+        Conversation conversation = conversationRepository.findById(conversationId)
+                .orElseThrow(() -> new AppException(ErrorCode.CONVERSATION_NOT_FOUND));
+        if (conversation.isDeleted()) {
+            throw new AppException(ErrorCode.CONVERSATION_NOT_FOUND);
+        }
+
+        boolean isParticipant = conversation.getParticipants().stream()
+                .anyMatch(p -> p.getUserId().equals(currentUserId) && p.getLeftAt() == null);
+        if (!isParticipant) {
+            throw new AppException(ErrorCode.UNAUTHORIZED);
+        }
+
+        Message message = messageRepository.findById(messageId)
+                .orElseThrow(() -> new AppException(ErrorCode.MESSAGE_NOT_FOUND));
+
+        if (!conversationId.equals(message.getConversationId())) {
+            throw new AppException(ErrorCode.MESSAGE_NOT_FOUND);
+        }
+        if (message.isDeleted() || message.getType() == MessageType.SYSTEM) {
+            throw new AppException(ErrorCode.INVALID_REQUEST);
+        }
+
+        String emoji = request.emoji().trim();
+        if (message.getReactions() == null) {
+            message.setReactions(new ArrayList<>());
+        }
+
+        Optional<MessageReaction> existingOpt = message.getReactions().stream()
+                .filter(r -> emoji.equals(r.getEmoji()))
+                .findFirst();
+
+        if (existingOpt.isPresent()) {
+            MessageReaction reaction = existingOpt.get();
+            if (reaction.getUserIds() == null) {
+                reaction.setUserIds(new ArrayList<>());
+            }
+            if (reaction.getUserIds().contains(currentUserId)) {
+                reaction.getUserIds().remove(currentUserId);
+                if (reaction.getUserIds().isEmpty()) {
+                    message.getReactions().remove(reaction);
+                }
+            } else {
+                reaction.getUserIds().add(currentUserId);
+            }
+        } else {
+            List<String> userIds = new ArrayList<>();
+            userIds.add(currentUserId);
+            message.getReactions().add(MessageReaction.builder()
+                    .emoji(emoji)
+                    .userIds(userIds)
+                    .build());
+        }
+
+        Message saved = messageRepository.save(message);
+
+        List<ReactionResponse> reactionResponsesForSocket = buildReactionResponses(saved, null);
+        ReactionUpdatedEventPayload eventPayload = new ReactionUpdatedEventPayload(
+                conversationId,
+                saved.getId(),
+                reactionResponsesForSocket,
+                Instant.now()
+        );
+        try {
+            chatWebSocketService.sendNewMessageEvent(conversation, eventPayload);
+        } catch (Exception ex) {
+            log.warn("Không thể gửi WebSocket event REACTION_UPDATED: {}", ex.getMessage());
+        }
+
+        return toMessageResponseForUser(saved, currentUserId);
+    }
+
+    private MessageResponse toMessageResponseForUser(Message msg, String currentUserId) {
+        return toMessageResponseForUser(msg, currentUserId, 0L);
+    }
+
+    private MessageResponse toMessageResponseForUser(Message msg, String currentUserId, long replyCount) {
+        MessageResponse base = messageMapper.toMessageResponse(msg);
+        boolean hasReactions = msg.getReactions() != null && !msg.getReactions().isEmpty();
+        boolean hasForwarded = msg.getForwardedFrom() != null;
+        if (base != null && !hasReactions && !hasForwarded && replyCount == 0L) {
+            return base;
+        }
+        List<ReactionResponse> reactions = hasReactions ? buildReactionResponses(msg, currentUserId) : Collections.emptyList();
+        if (base != null) {
+            return new MessageResponse(
+                    base.id(),
+                    base.conversationId(),
+                    base.senderId(),
+                    base.clientMsgId(),
+                    base.seq(),
+                    base.type(),
+                    base.content(),
+                    base.replyTo(),
+                    base.edited(),
+                    base.deleted(),
+                    base.createdAt(),
+                    base.updatedAt(),
+                    reactions,
+                    msg.getForwardedFrom(),
+                    replyCount
+            );
+        }
+        return new MessageResponse(
+                msg.getId(),
+                msg.getConversationId(),
+                msg.getSenderId(),
+                msg.getClientMsgId(),
+                msg.getSeq() != null ? msg.getSeq() : 0L,
+                msg.getType(),
+                msg.getContent(),
+                msg.getReplyTo(),
+                msg.isEdited(),
+                msg.isDeleted(),
+                msg.getCreatedAt(),
+                msg.getUpdatedAt(),
+                reactions,
+                msg.getForwardedFrom(),
+                replyCount
+        );
+    }
+
+    private Map<String, Long> buildReplyCountMap(List<Message> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<String> ids = messages.stream()
+                .map(Message::getId)
+                .filter(StringUtils::hasText)
+                .toList();
+        if (ids.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<Message> replies = messageRepository.findByReplyToInAndDeletedFalse(ids);
+        if (replies == null || replies.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return replies.stream()
+                .filter(r -> StringUtils.hasText(r.getReplyTo()))
+                .collect(Collectors.groupingBy(Message::getReplyTo, Collectors.counting()));
+    }
+
+    private List<ReactionResponse> buildReactionResponses(Message msg, String currentUserId) {
+        if (msg.getReactions() == null || msg.getReactions().isEmpty()) {
+            return Collections.emptyList();
+        }
+        return msg.getReactions().stream()
+                .map(r -> {
+                    List<String> ids = r.getUserIds() != null ? List.copyOf(r.getUserIds()) : Collections.emptyList();
+                    boolean reactedByMe = currentUserId != null && ids.contains(currentUserId);
+                    return new ReactionResponse(r.getEmoji(), ids.size(), ids, reactedByMe);
+                })
+                .toList();
+    }
+
 
     private void updateParticipantsStates(Conversation conversation, String senderId, long newSeq, Instant now) {
         List<UserConversationState> states = userConversationStateRepository.findByConversationId(conversation.getId());
@@ -326,6 +726,14 @@ public class MessageServiceImpl implements MessageService {
                     state.setHiddenAt(null);
                     log.info("Tự động bỏ ẩn hội thoại [{}] cho user [{}] do có tin nhắn mới seq [{}]",
                             conversation.getId(), state.getUserId(), newSeq);
+                }
+            }
+            // Quy tắc 3.4.7: Giữ nguyên archived nếu đang muted (còn hiệu lực), ngược lại tự động bỏ lưu trữ
+            if (state.isArchived()) {
+                boolean activelyMuted = state.isMuted()
+                        && (state.getMutedUntil() == null || state.getMutedUntil().isAfter(now));
+                if (!activelyMuted) {
+                    state.setArchived(false);
                 }
             }
         }

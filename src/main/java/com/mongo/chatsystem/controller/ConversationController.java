@@ -2,14 +2,26 @@ package com.mongo.chatsystem.controller;
 
 import com.mongo.chatsystem.configuration.SecurityUserProvider;
 import com.mongo.chatsystem.dto.request.conversation.AddMembersRequest;
+import com.mongo.chatsystem.dto.request.conversation.ArchiveConversationRequest;
 import com.mongo.chatsystem.dto.request.conversation.CreateConversationRequest;
+import com.mongo.chatsystem.dto.request.conversation.LeaveGroupRequest;
+import com.mongo.chatsystem.dto.request.conversation.MarkReadRequest;
+import com.mongo.chatsystem.dto.request.conversation.MuteConversationRequest;
+import com.mongo.chatsystem.dto.request.conversation.PinConversationRequest;
 import com.mongo.chatsystem.dto.request.conversation.UpdateGroupConversationRequest;
+import com.mongo.chatsystem.dto.request.conversation.UpdateMemberRoleRequest;
 import com.mongo.chatsystem.dto.response.ApiResponse;
 import com.mongo.chatsystem.dto.response.conversation.AddMembersResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationDetailResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationListResponse;
+import com.mongo.chatsystem.dto.response.conversation.ConversationMemberListResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationResponse;
+import com.mongo.chatsystem.dto.response.conversation.ConversationSettingsResponse;
 import com.mongo.chatsystem.dto.response.conversation.DeleteConversationResponse;
+import com.mongo.chatsystem.dto.response.conversation.LeaveGroupResponse;
+import com.mongo.chatsystem.dto.response.conversation.MarkReadResponse;
+import com.mongo.chatsystem.dto.response.conversation.RemoveMemberResponse;
+import com.mongo.chatsystem.dto.response.conversation.UpdateMemberRoleResponse;
 import com.mongo.chatsystem.service.ConversationService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -110,5 +122,107 @@ public class ConversationController {
         String currentUserId = securityUserProvider.getCurrentUserId();
         AddMembersResponse result = conversationService.addMembers(currentUserId, conversationId, request);
         return ApiResponse.success("Members processed successfully", result);
+    }
+
+    /**
+     * [BE] GET /api/v1/conversations/{id}/members – Danh sách thành viên
+     * Chỉ thành viên được xem; phân trang cursor; sắp xếp OWNER -> ADMIN -> MEMBER rồi theo joinedAt.
+     * Mỗi item: user info, role, joinedAt, trạng thái online (Presence); batch lookup user để tránh N+1.
+     */
+    @GetMapping("/{conversationId}/members")
+    public ApiResponse<ConversationMemberListResponse> getConversationMembers(
+            @PathVariable String conversationId,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "20") int limit,
+            @RequestParam(required = false) String q) {
+        String currentUserId = securityUserProvider.getCurrentUserId();
+        ConversationMemberListResponse result = conversationService.getConversationMembers(
+                currentUserId, conversationId, cursor, limit, q);
+        return ApiResponse.success("Retrieved conversation members successfully", result);
+    }
+
+    /**
+     * [BE] DELETE /api/v1/conversations/{id}/members/{userId} – Xóa thành viên khỏi nhóm
+     */
+    @DeleteMapping("/{conversationId}/members/{userId}")
+    public ApiResponse<RemoveMemberResponse> removeMember(
+            @PathVariable String conversationId,
+            @PathVariable String userId) {
+        String currentUserId = securityUserProvider.getCurrentUserId();
+        RemoveMemberResponse result = conversationService.removeMember(currentUserId, conversationId, userId);
+        return ApiResponse.success("Member removed successfully", result);
+    }
+
+    /**
+     * [BE] PATCH /api/v1/conversations/{id}/members/{userId}/role – Thay đổi quyền / chuyển OWNER
+     */
+    @PatchMapping("/{conversationId}/members/{userId}/role")
+    public ApiResponse<UpdateMemberRoleResponse> updateMemberRole(
+            @PathVariable String conversationId,
+            @PathVariable String userId,
+            @RequestBody @Valid UpdateMemberRoleRequest request) {
+        String currentUserId = securityUserProvider.getCurrentUserId();
+        UpdateMemberRoleResponse result = conversationService.updateMemberRole(currentUserId, conversationId, userId, request);
+        return ApiResponse.success("Member role updated successfully", result);
+    }
+
+    /**
+     * [BE] POST /api/v1/conversations/{id}/leave – User rời nhóm
+     */
+    @PostMapping("/{conversationId}/leave")
+    public ApiResponse<LeaveGroupResponse> leaveGroup(
+            @PathVariable String conversationId,
+            @RequestBody(required = false) LeaveGroupRequest request) {
+        String currentUserId = securityUserProvider.getCurrentUserId();
+        LeaveGroupResponse result = conversationService.leaveGroup(currentUserId, conversationId, request);
+        return ApiResponse.success("Left group successfully", result);
+    }
+
+    /**
+     * [BE] PATCH /api/v1/conversations/{id}/read – Đánh dấu hội thoại đã đọc
+     */
+    @PatchMapping("/{conversationId}/read")
+    public ApiResponse<MarkReadResponse> markAsRead(
+            @PathVariable String conversationId,
+            @RequestBody(required = false) MarkReadRequest request) {
+        String currentUserId = securityUserProvider.getCurrentUserId();
+        MarkReadResponse result = conversationService.markAsRead(currentUserId, conversationId, request);
+        return ApiResponse.success("Conversation marked as read", result);
+    }
+
+    /**
+     * [BE] PATCH /api/v1/conversations/{id}/mute – Bật/tắt thông báo hội thoại
+     */
+    @PatchMapping("/{conversationId}/mute")
+    public ApiResponse<ConversationSettingsResponse> muteConversation(
+            @PathVariable String conversationId,
+            @RequestBody @Valid MuteConversationRequest request) {
+        String currentUserId = securityUserProvider.getCurrentUserId();
+        ConversationSettingsResponse result = conversationService.muteConversation(currentUserId, conversationId, request);
+        return ApiResponse.success("Conversation mute setting updated", result);
+    }
+
+    /**
+     * [BE] PATCH /api/v1/conversations/{id}/pin – Ghim / bỏ ghim hội thoại
+     */
+    @PatchMapping("/{conversationId}/pin")
+    public ApiResponse<ConversationSettingsResponse> pinConversation(
+            @PathVariable String conversationId,
+            @RequestBody @Valid PinConversationRequest request) {
+        String currentUserId = securityUserProvider.getCurrentUserId();
+        ConversationSettingsResponse result = conversationService.pinConversation(currentUserId, conversationId, request);
+        return ApiResponse.success("Conversation pin setting updated", result);
+    }
+
+    /**
+     * [BE] PATCH /api/v1/conversations/{id}/archive – Lưu trữ / bỏ lưu trữ hội thoại
+     */
+    @PatchMapping("/{conversationId}/archive")
+    public ApiResponse<ConversationSettingsResponse> archiveConversation(
+            @PathVariable String conversationId,
+            @RequestBody @Valid ArchiveConversationRequest request) {
+        String currentUserId = securityUserProvider.getCurrentUserId();
+        ConversationSettingsResponse result = conversationService.archiveConversation(currentUserId, conversationId, request);
+        return ApiResponse.success("Conversation archive setting updated", result);
     }
 }

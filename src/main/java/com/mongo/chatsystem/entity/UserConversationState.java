@@ -53,6 +53,9 @@ public class UserConversationState {
     @Field("muted")
     private boolean muted = false;
 
+    @Field("mutedUntil")
+    private Instant mutedUntil;
+
     @Builder.Default
     @Field("archived")
     private boolean archived = false;

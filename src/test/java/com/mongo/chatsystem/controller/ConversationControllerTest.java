@@ -3,17 +3,29 @@ package com.mongo.chatsystem.controller;
 import com.mongo.chatsystem.configuration.SecurityUserProvider;
 import com.mongo.chatsystem.configuration.UserPrincipal;
 import com.mongo.chatsystem.dto.request.conversation.AddMembersRequest;
+import com.mongo.chatsystem.dto.request.conversation.ArchiveConversationRequest;
 import com.mongo.chatsystem.dto.request.conversation.CreateConversationRequest;
+import com.mongo.chatsystem.dto.request.conversation.LeaveGroupRequest;
+import com.mongo.chatsystem.dto.request.conversation.MarkReadRequest;
+import com.mongo.chatsystem.dto.request.conversation.MuteConversationRequest;
+import com.mongo.chatsystem.dto.request.conversation.PinConversationRequest;
 import com.mongo.chatsystem.dto.request.conversation.UpdateGroupConversationRequest;
+import com.mongo.chatsystem.dto.request.conversation.UpdateMemberRoleRequest;
 import com.mongo.chatsystem.dto.response.conversation.AddMembersResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationDetailResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationListResponse;
+import com.mongo.chatsystem.dto.response.conversation.ConversationMemberListResponse;
+import com.mongo.chatsystem.dto.response.conversation.ConversationMemberResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationSettingsResponse;
 import com.mongo.chatsystem.dto.response.conversation.ConversationSummaryResponse;
 import com.mongo.chatsystem.dto.response.conversation.DeleteConversationResponse;
+import com.mongo.chatsystem.dto.response.conversation.LeaveGroupResponse;
+import com.mongo.chatsystem.dto.response.conversation.MarkReadResponse;
 import com.mongo.chatsystem.dto.response.conversation.OtherUserResponse;
 import com.mongo.chatsystem.dto.response.conversation.ParticipantResponse;
+import com.mongo.chatsystem.dto.response.conversation.RemoveMemberResponse;
+import com.mongo.chatsystem.dto.response.conversation.UpdateMemberRoleResponse;
 import com.mongo.chatsystem.entity.ConversationType;
 import com.mongo.chatsystem.entity.ParticipantRole;
 import com.mongo.chatsystem.exception.GlobalExceptionHandler;
@@ -233,5 +245,177 @@ class ConversationControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"userIds\": []}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/conversations/{id}/members - Get paginated members list")
+    void testGetConversationMembersSuccess() throws Exception {
+        ConversationMemberListResponse response = ConversationMemberListResponse.builder()
+                .items(List.of(
+                        ConversationMemberResponse.builder()
+                                .userId("user_A_id")
+                                .username("usera")
+                                .displayName("User A")
+                                .role(ParticipantRole.OWNER)
+                                .online(true)
+                                .build(),
+                        ConversationMemberResponse.builder()
+                                .userId("user_B_id")
+                                .username("userb")
+                                .displayName("User B")
+                                .role(ParticipantRole.MEMBER)
+                                .online(false)
+                                .build()
+                ))
+                .nextCursor("next_cursor_token")
+                .hasNext(true)
+                .totalCount(5)
+                .build();
+
+        when(conversationService.getConversationMembers("user_A_id", "conv_group_01", null, 20, null))
+                .thenReturn(response);
+
+        mockMvc.perform(get("/api/v1/conversations/conv_group_01/members"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(1000))
+                .andExpect(jsonPath("$.result.items.length()").value(2))
+                .andExpect(jsonPath("$.result.items[0].role").value("OWNER"))
+                .andExpect(jsonPath("$.result.items[0].online").value(true))
+                .andExpect(jsonPath("$.result.hasNext").value(true))
+                .andExpect(jsonPath("$.result.nextCursor").value("next_cursor_token"))
+                .andExpect(jsonPath("$.result.totalCount").value(5));
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/conversations/{id}/members - Forward cursor, limit and query params")
+    void testGetConversationMembersWithParams() throws Exception {
+        ConversationMemberListResponse response = ConversationMemberListResponse.builder()
+                .items(Collections.emptyList())
+                .nextCursor(null)
+                .hasNext(false)
+                .totalCount(0)
+                .build();
+
+        when(conversationService.getConversationMembers("user_A_id", "conv_group_01", "cur_1", 10, "alice"))
+                .thenReturn(response);
+
+        mockMvc.perform(get("/api/v1/conversations/conv_group_01/members")
+                        .param("cursor", "cur_1")
+                        .param("limit", "10")
+                        .param("q", "alice"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(1000))
+                .andExpect(jsonPath("$.result.hasNext").value(false));
+    }
+
+    @Test
+    @DisplayName("DELETE /api/v1/conversations/{id}/members/{userId} - Remove member")
+    void testRemoveMemberEndpoint() throws Exception {
+        RemoveMemberResponse response = RemoveMemberResponse.builder()
+                .conversationId("conv_group_01")
+                .removedUserId("user_B_id")
+                .totalMembers(2)
+                .build();
+
+        when(conversationService.removeMember("user_A_id", "conv_group_01", "user_B_id"))
+                .thenReturn(response);
+
+        mockMvc.perform(delete("/api/v1/conversations/conv_group_01/members/user_B_id"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(1000))
+                .andExpect(jsonPath("$.result.removedUserId").value("user_B_id"));
+    }
+
+    @Test
+    @DisplayName("PATCH /api/v1/conversations/{id}/members/{userId}/role - Update role")
+    void testUpdateMemberRoleEndpoint() throws Exception {
+        UpdateMemberRoleResponse response = UpdateMemberRoleResponse.builder()
+                .conversationId("conv_group_01")
+                .userId("user_B_id")
+                .role(ParticipantRole.ADMIN)
+                .build();
+
+        when(conversationService.updateMemberRole(eq("user_A_id"), eq("conv_group_01"), eq("user_B_id"), any(UpdateMemberRoleRequest.class)))
+                .thenReturn(response);
+
+        mockMvc.perform(patch("/api/v1/conversations/conv_group_01/members/user_B_id/role")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\": \"ADMIN\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(1000))
+                .andExpect(jsonPath("$.result.role").value("ADMIN"));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/conversations/{id}/leave - Leave group")
+    void testLeaveGroupEndpoint() throws Exception {
+        LeaveGroupResponse response = LeaveGroupResponse.builder()
+                .conversationId("conv_group_01")
+                .left(true)
+                .groupDeleted(false)
+                .newOwnerId("user_B_id")
+                .remainingMembers(2)
+                .build();
+
+        when(conversationService.leaveGroup(eq("user_A_id"), eq("conv_group_01"), any(LeaveGroupRequest.class)))
+                .thenReturn(response);
+
+        mockMvc.perform(post("/api/v1/conversations/conv_group_01/leave")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newOwnerId\": \"user_B_id\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(1000))
+                .andExpect(jsonPath("$.result.left").value(true))
+                .andExpect(jsonPath("$.result.newOwnerId").value("user_B_id"));
+    }
+
+    @Test
+    @DisplayName("PATCH /api/v1/conversations/{id}/read - Mark read")
+    void testMarkAsReadEndpoint() throws Exception {
+        MarkReadResponse response = MarkReadResponse.builder()
+                .conversationId("conv_01")
+                .lastReadSeq(15L)
+                .unreadCount(0L)
+                .build();
+
+        when(conversationService.markAsRead(eq("user_A_id"), eq("conv_01"), any(MarkReadRequest.class)))
+                .thenReturn(response);
+
+        mockMvc.perform(patch("/api/v1/conversations/conv_01/read")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"upToSeq\": 15}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(1000))
+                .andExpect(jsonPath("$.result.lastReadSeq").value(15))
+                .andExpect(jsonPath("$.result.unreadCount").value(0));
+    }
+
+    @Test
+    @DisplayName("PATCH /api/v1/conversations/{id}/mute, pin, archive - Settings endpoints")
+    void testSettingsEndpoints() throws Exception {
+        when(conversationService.muteConversation(eq("user_A_id"), eq("conv_01"), any(MuteConversationRequest.class)))
+                .thenReturn(ConversationSettingsResponse.builder().muted(true).build());
+        when(conversationService.pinConversation(eq("user_A_id"), eq("conv_01"), any(PinConversationRequest.class)))
+                .thenReturn(ConversationSettingsResponse.builder().pinned(true).build());
+        when(conversationService.archiveConversation(eq("user_A_id"), eq("conv_01"), any(ArchiveConversationRequest.class)))
+                .thenReturn(ConversationSettingsResponse.builder().archived(true).build());
+
+        mockMvc.perform(patch("/api/v1/conversations/conv_01/mute")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"muted\": true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.muted").value(true));
+
+        mockMvc.perform(patch("/api/v1/conversations/conv_01/pin")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pinned\": true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.pinned").value(true));
+
+        mockMvc.perform(patch("/api/v1/conversations/conv_01/archive")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"archived\": true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.archived").value(true));
     }
 }
