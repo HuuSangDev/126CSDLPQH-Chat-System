@@ -6,6 +6,7 @@ import org.springframework.data.mongodb.repository.MongoRepository;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -33,5 +34,15 @@ public interface MessageRepository extends MongoRepository<Message, String> {
     );
 
     long countByConversationIdAndDeletedFalse(String conversationId);
+
+    List<Message> findByReplyToAndDeletedFalseOrderBySeqAsc(String replyTo, Pageable pageable);
+
+    List<Message> findByReplyToAndSeqGreaterThanAndDeletedFalseOrderBySeqAsc(
+            String replyTo, Long seq, Pageable pageable
+    );
+
+    long countByReplyToAndDeletedFalse(String replyTo);
+
+    List<Message> findByReplyToInAndDeletedFalse(Collection<String> replyToIds);
 }
 

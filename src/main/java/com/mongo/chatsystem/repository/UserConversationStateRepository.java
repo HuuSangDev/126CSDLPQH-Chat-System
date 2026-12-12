@@ -16,6 +16,8 @@ public interface UserConversationStateRepository extends MongoRepository<UserCon
 
     List<UserConversationState> findByUserId(String userId);
 
+    long countByUserIdAndPinnedTrueAndHiddenFalse(String userId);
+
     void deleteByConversationId(String conversationId);
 }
 

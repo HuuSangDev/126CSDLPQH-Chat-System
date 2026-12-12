@@ -112,12 +112,19 @@ public class JwtChannelInterceptor implements ChannelInterceptor {
 
             JwtUserDetails principal = new JwtUserDetails(userId, username, authorities);
 
+            // Override getName() để trả về userId (MongoDB ObjectId) thay vì username/email,
+            // giúp SimpMessagingTemplate.convertAndSendToUser(userId, ...) định tuyến chính xác tới session của user.
             UsernamePasswordAuthenticationToken authentication =
                     new UsernamePasswordAuthenticationToken(
                             principal,
                             null,
                             authorities
-                    );
+                    ) {
+                        @Override
+                        public String getName() {
+                            return userId;
+                        }
+                    };
 
             // Gắn Authentication vào WebSocket session (Principal.getName() chính là userId)
             accessor.setUser(authentication);
