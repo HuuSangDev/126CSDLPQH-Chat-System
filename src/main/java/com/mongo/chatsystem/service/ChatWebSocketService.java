@@ -20,5 +20,20 @@ public interface ChatWebSocketService {
      * Bắn event member.added tới topic và user queues của nhóm.
      */
     void sendMemberAddedEvent(Conversation conversation, Object memberAddedPayload);
+
+    /**
+     * Bắn event member.removed tới topic, các thành viên active và cả người bị xóa/rời nhóm.
+     */
+    void sendMemberRemovedEvent(Conversation conversation, String removedUserId, Object memberRemovedPayload);
+
+    /**
+     * Bắn event member.updated tới topic và user queues của nhóm.
+     */
+    void sendMemberUpdatedEvent(Conversation conversation, Object memberUpdatedPayload);
+
+    /**
+     * Bắn event tới queue riêng của một user (ví dụ message.read để sync đa thiết bị).
+     */
+    void sendUserQueueEvent(String userId, String destination, Object payload);
 }
 

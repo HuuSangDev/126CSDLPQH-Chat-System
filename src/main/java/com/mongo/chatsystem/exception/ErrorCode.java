@@ -36,7 +36,13 @@ public enum ErrorCode {
     RECALL_WINDOW_EXPIRED(1023, "Message recall window has expired", HttpStatus.UNPROCESSABLE_ENTITY),
     ALREADY_MEMBER(1024, "User is already an active member of this group", HttpStatus.CONFLICT),
     MEMBER_LIMIT_EXCEEDED(1025, "Group member limit exceeded", HttpStatus.BAD_REQUEST),
-    NOT_A_GROUP(1026, "Operation is only supported for GROUP conversations", HttpStatus.BAD_REQUEST);
+    NOT_A_GROUP(1026, "Operation is only supported for GROUP conversations", HttpStatus.BAD_REQUEST),
+    CANNOT_REMOVE_SELF(1027, "Use /leave endpoint to leave the group yourself", HttpStatus.BAD_REQUEST),
+    CANNOT_CHANGE_OWN_ROLE(1028, "You cannot change your own role", HttpStatus.BAD_REQUEST),
+    TARGET_NOT_MEMBER(1029, "Target user is not an active member of this conversation", HttpStatus.NOT_FOUND),
+    PIN_LIMIT(1030, "Maximum number of pinned conversations reached", HttpStatus.UNPROCESSABLE_ENTITY),
+    FORWARD_LIMIT_EXCEEDED(1031, "Cannot forward to more than 5 conversations at once", HttpStatus.BAD_REQUEST),
+    CANNOT_FORWARD_DELETED_MESSAGE(1032, "Deleted or recalled messages cannot be forwarded", HttpStatus.BAD_REQUEST);
 
     private final int code;
     private final String message;

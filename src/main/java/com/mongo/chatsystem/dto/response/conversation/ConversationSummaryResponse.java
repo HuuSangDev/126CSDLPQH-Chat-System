@@ -24,6 +24,7 @@ public class ConversationSummaryResponse {
     private LastMessageResponse lastMessage;
     private long unreadCount;
     private boolean muted;
+    private Instant mutedUntil;
     private boolean pinned;
     private boolean archived;
     private ParticipantRole myRole;

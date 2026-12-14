@@ -28,7 +28,9 @@ import java.util.List;
         // 2. Chống gửi trùng lặp (Idempotency) khi client retry với cùng clientMsgId trong cùng conversation
         @CompoundIndex(name = "msg_conv_client_msg_id_idx", def = "{'conversationId': 1, 'clientMsgId': 1}", unique = true, sparse = true),
         // 3. Phân trang dự phòng theo thời gian tạo tin nhắn
-        @CompoundIndex(name = "msg_conv_created_at_idx", def = "{'conversationId': 1, 'createdAt': -1}")
+        @CompoundIndex(name = "msg_conv_created_at_idx", def = "{'conversationId': 1, 'createdAt': -1}"),
+        // 4. Index phục vụ truy vấn danh sách replies theo message gốc và seq
+        @CompoundIndex(name = "msg_reply_to_seq_idx", def = "{'replyTo': 1, 'seq': 1}")
 })
 public class Message {
 
@@ -67,8 +69,15 @@ public class Message {
     @Builder.Default
     private List<Attachment> attachments = new ArrayList<>();
 
+    @Field("reactions")
+    @Builder.Default
+    private List<MessageReaction> reactions = new ArrayList<>();
+
     @Field("replyTo")
     private String replyTo;
+
+    @Field("forwardedFrom")
+    private ForwardedFrom forwardedFrom;
 
     @Field("edited")
     @Builder.Default
